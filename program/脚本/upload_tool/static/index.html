@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>琴韵 · 古琴跟谱</title>
+<style>
+:root {
+  --bg: #ffffff;
+  --ink: #202124;
+  --muted: #5f6368;
+  --border: #dfe1e5;
+  --btn-bg: #f8f9fa;
+  --accent: #24497f;
+  --err: #c5221f;
+  --ok: #137333;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+body.dragging .search-bar {
+  border-color: var(--accent);
+  box-shadow: 0 2px 12px rgba(36, 73, 127, 0.25);
+  background: #f8fbff;
+}
+.topnav {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 22px;
+  font-size: 13px;
+}
+.topnav button {
+  background: none;
+  border: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  padding: 4px 2px;
+}
+.topnav button:hover { text-decoration: underline; }
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px 9vh;
+}
+.logo {
+  margin: 0 0 26px;
+  font: 600 54px/1.1 "Songti SC", "STSong", "Noto Serif SC", "SimSun", serif;
+  letter-spacing: 0.14em;
+  color: var(--ink);
+  user-select: none;
+  text-align: center;
+}
+.logo span {
+  display: block;
+  margin-top: 8px;
+  font: 400 13px/1 system-ui, sans-serif;
+  letter-spacing: 0.28em;
+  color: var(--muted);
+}
+form#uploadForm {
+  width: 100%;
+  max-width: 584px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.search-bar {
+  width: 100%;
+  min-height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  padding: 4px 12px 4px 14px;
+  gap: 10px;
+  transition: box-shadow 0.15s, border-color 0.15s, background 0.15s;
+}
+.search-bar:hover,
+.search-bar:focus-within {
+  box-shadow: 0 1px 6px rgba(32, 33, 36, 0.24);
+  border-color: rgba(223, 225, 229, 0);
+}
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  padding: 0;
+}
+.icon-btn:hover { background: #f1f3f4; color: var(--ink); }
+.bar-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  font-size: 15px;
+  color: var(--ink);
+  background: transparent;
+  padding: 8px 0;
+}
+.bar-input::placeholder { color: #9aa0a6; }
+.file-chip {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  background: #e8f0fe;
+  color: #174ea6;
+  border-radius: 999px;
+  padding: 4px 10px 4px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  max-width: 100%;
+}
+.file-chip.show { display: inline-flex; }
+.file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+.file-chip button {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.btn-row {
+  margin-top: 26px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+.g-btn {
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-bg);
+  border-radius: 6px;
+  color: #3c4043;
+  font-size: 14px;
+  height: 38px;
+  padding: 0 18px;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.g-btn:hover {
+  border-color: #dadce0;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.08);
+  color: var(--ink);
+}
+.g-btn.pri {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.g-btn.pri:hover { opacity: 0.92; color: #fff; }
+.g-btn:disabled { opacity: 0.55; cursor: wait; }
+.status {
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  min-height: 20px;
+}
+.status.err { color: var(--err); }
+.status.ok { color: var(--ok); }
+.panel {
+  display: none;
+  width: 100%;
+  max-width: 584px;
+  margin-top: 18px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fafafa;
+}
+.panel.show { display: block; }
+.opt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 12px;
+}
+.opt-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.opt-grid input, .opt-grid select {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #dadce0;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+}
+.opt-grid input:disabled { background: #f1f3f4; color: #9aa0a6; }
+.opt-check {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.result {
+  display: none;
+  width: 100%;
+  max-width: 584px;
+  margin-top: 18px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(32, 33, 36, 0.08);
+}
+.result.show { display: block; }
+.result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.result-title { font-size: 15px; font-weight: 600; }
+.result-meta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.result-actions { display: flex; gap: 8px; }
+.phone-line {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f3f4;
+  font-size: 12.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+.phone-line a { color: var(--accent); text-decoration: none; }
+.phone-line a:hover { text-decoration: underline; }
+.preview-details { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.preview-details summary { cursor: pointer; }
+.preview-details img {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  margin-top: 8px;
+}
+.hist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid #eceef0;
+  font-size: 13px;
+}
+.hist-item:last-child { border-bottom: none; }
+.hist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.hist-name small { display: block; color: var(--muted); font-size: 11.5px; }
+.hist-links { display: flex; gap: 10px; flex: none; }
+.hist-links a { color: var(--accent); text-decoration: none; font-size: 13px; }
+.hist-links a:hover { text-decoration: underline; }
+footer {
+  background: #f2f2f2;
+  color: #70757a;
+  font-size: 12.5px;
+  padding: 12px 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+}
+footer a { color: #70757a; text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+@media (max-width: 520px) {
+  .logo { font-size: 42px; margin-bottom: 20px; }
+  .search-bar { padding: 4px 10px; }
+  .bar-input { font-size: 14px; }
+  .file-chip span { max-width: 150px; }
+}
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <button type="button" id="toggleHistBtn">最近生成</button>
+  <button type="button" id="toggleOptBtn">选项</button>
+</nav>
+
+<main>
+  <h1 class="logo">琴 韵<span>古琴跟谱生成</span></h1>
+
+  <form id="uploadForm">
+    <div class="search-bar" id="searchBar">
+      <button type="button" class="icon-btn" id="pickBtn" title="选择本地琴谱（PDF / 图片）" aria-label="选择琴谱文件">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+      </button>
+      <input id="scoreFile" name="score" type="file" accept=".pdf,image/*" hidden>
+      <div class="file-chip" id="fileChip">
+        <span id="fileName"></span>
+        <button type="button" id="clearFileBtn" title="清除文件">×</button>
+      </div>
+      <input id="gdriveUrl" name="gdrive_url" class="bar-input" type="text" placeholder="选择/拖入琴谱（PDF 或图片），或粘贴 Google Drive 链接" autocomplete="off">
+    </div>
+
+    <div class="btn-row">
+      <button type="submit" class="g-btn pri" id="submitBtn">生成跟谱页</button>
+      <button type="button" class="g-btn" id="sampleBtn">试一试《春风》</button>
+    </div>
+
+    <div class="status" id="statusMsg"></div>
+
+    <div class="panel" id="optPanel">
+      <div class="opt-grid">
+        <label>曲名（留空取文件名）
+          <input name="title" id="titleInput" type="text" placeholder="如：春风">
+        </label>
+        <label>调号
+          <select name="tonic" id="tonicSelect">
+            <option value="C">1 = C（正调）</option>
+            <option value="bB">1 = ♭B（春风）</option>
+            <option value="F">1 = F</option>
+            <option value="G">1 = G</option>
+            <option value="D">1 = D</option>
+            <option value="A">1 = A</option>
+            <option value="bE">1 = ♭E</option>
+          </select>
+        </label>
+        <label>PDF 页码
+          <input name="pages" id="pagesInput" type="text" value="1" placeholder="1 / 1-2 / all">
+        </label>
+        <label>速度 BPM
+          <input name="bpm" id="bpmInput" type="number" value="60" min="30" max="200">
+        </label>
+        <label>模板
+          <select name="template" id="tplSelect">
+            <option value="neon" selected>Neon 对谱精简版</option>
+            <option value="agron">Agron 标准模板</option>
+          </select>
+        </label>
+        <label>旋转矫正
+          <select name="rotate">
+            <option value="0" selected>0°</option>
+            <option value="90">90°</option>
+            <option value="180">180°</option>
+            <option value="270">270°</option>
+          </select>
+        </label>
+        <label>精标 spec.json（可选）
+          <input name="spec" type="file" accept=".json">
+        </label>
+        <label id="geminiKeyLabel">Gemini Key（可选识音）
+          <input name="gemini_key" id="geminiKeyInput" type="password" placeholder="留空本地离线生成">
+        </label>
+        <label>Gemini 模型（可选）
+          <input name="gemini_model" id="geminiModelInput" type="text" placeholder="gemini-2.0-flash">
+        </label>
+      </div>
+      <label class="opt-check">
+        <input type="checkbox" name="highlighter" value="1"> 谱面含黄绿荧光笔（增强滤除）
+      </label>
+    </div>
+  </form>
+
+  <section class="result" id="resultBox">
+    <div class="result-head">
+      <div>
+        <div class="result-title" id="resTitle"></div>
+        <div class="result-meta" id="resMeta"></div>
+      </div>
+      <div class="result-actions">
+        <a id="openBtn" class="g-btn pri" href="#" target="_blank">打开</a>
+        <a id="dlBtn" class="g-btn" href="#">下载</a>
+      </div>
+    </div>
+    <div class="phone-line" id="phoneLinks"></div>
+    <details class="preview-details" id="previewWrap">
+      <summary>查看切排红框预览</summary>
+      <img id="previewImg" alt="切排预览">
+    </details>
+  </section>
+
+  <section class="panel" id="histPanel">
+    <div id="histList" style="color:var(--muted);font-size:13px">暂无记录</div>
+  </section>
+</main>
+
+<footer>
+  <div id="footerLeft">本地服务运行中</div>
+  <div id="footerRight">支持 PDF / JPG / PNG / Google Drive</div>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+let serverInfo = {};
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function isSecureForKey() {
+  return location.protocol === "https:" || ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
+}
+
+async function loadInfo() {
+  const r = await fetch("/api/info");
+  serverInfo = await r.json();
+  if (!serverInfo.has_sample) $("#sampleBtn").style.display = "none";
+  if (serverInfo.default_gemini_model) {
+    $("#geminiModelInput").placeholder = serverInfo.default_gemini_model;
+  }
+  if (!isSecureForKey()) {
+    $("#geminiKeyInput").disabled = true;
+    $("#geminiKeyInput").placeholder = "仅本机或 HTTPS 下允许填写";
+  }
+
+  const files = serverInfo.files || [];
+  $("#toggleHistBtn").textContent = files.length ? `最近生成 (${files.length})` : "最近生成";
+  renderHistory(files);
+
+  if (serverInfo.lan_enabled && serverInfo.https_url) {
+    $("#footerLeft").innerHTML = `手机访问（含麦克风）：<a href="${escapeHtml(serverInfo.https_url)}">${escapeHtml(serverInfo.https_url)}</a>`;
+  } else if (serverInfo.https_url) {
+    $("#footerLeft").innerHTML = `本机模式（安全）：<a href="${escapeHtml(serverInfo.https_url)}">${escapeHtml(serverInfo.https_url)}</a>`;
+  } else {
+    $("#footerLeft").textContent = "本机模式（127.0.0.1）";
+  }
+  if (serverInfo.max_upload_mb) {
+    $("#footerRight").textContent = `单文件上限 ${serverInfo.max_upload_mb} MB · 支持 PDF / 图片 / Google Drive`;
+  }
+}
+
+function renderHistory(files) {
+  const box = $("#histList");
+  if (!files.length) {
+    box.textContent = "还没有生成记录";
+    return;
+  }
+  box.innerHTML = files.map(f => `
+    <div class="hist-item">
+      <div class="hist-name" title="${escapeHtml(f.filename)}">
+        ${escapeHtml(f.filename)}
+        <small>${f.size_kb} KB · ${f.mtime}</small>
+      </div>
+      <div class="hist-links">
+        <a href="${f.view_url}" target="_blank">打开</a>
+        <a href="${f.download_url}">下载</a>
+      </div>
+    </div>`).join("");
+}
+
+const fileInput = $("#scoreFile");
+const urlInput = $("#gdriveUrl");
+const chip = $("#fileChip");
+
+$("#pickBtn").onclick = () => fileInput.click();
+$("#clearFileBtn").onclick = () => {
+  fileInput.value = "";
+  updateFileUI();
+};
+fileInput.onchange = updateFileUI;
+
+function updateFileUI() {
+  const f = fileInput.files[0];
+  if (f) {
+    $("#fileName").textContent = f.name;
+    chip.classList.add("show");
+    urlInput.value = "";
+    urlInput.placeholder = "已选本地文件，点下方「生成跟谱页」";
+  } else {
+    chip.classList.remove("show");
+    urlInput.placeholder = "选择/拖入琴谱（PDF 或图片），或粘贴 Google Drive 链接";
+  }
+}
+
+let dragDepth = 0;
+window.addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+window.addEventListener("dragover", e => { e.preventDefault(); });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+window.addEventListener("drop", e => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove("dragging");
+  if (e.dataTransfer.files && e.dataTransfer.files.length) {
+    fileInput.files = e.dataTransfer.files;
+    updateFileUI();
+  }
+});
+
+$("#toggleOptBtn").onclick = () => {
+  $("#histPanel").classList.remove("show");
+  $("#optPanel").classList.toggle("show");
+};
+$("#toggleHistBtn").onclick = () => {
+  $("#optPanel").classList.remove("show");
+  $("#histPanel").classList.toggle("show");
+};
+
+async function submitGeneration(useSample = false) {
+  const st = $("#statusMsg");
+  const btn = $("#submitBtn");
+  const sbtn = $("#sampleBtn");
+  const fd = new FormData($("#uploadForm"));
+  if (useSample) {
+    fd.set("use_sample", "1");
+    if (!$("#titleInput").value.trim()) fd.set("title", "春风（第一页）");
+    fd.set("tonic", "bB");
+  } else {
+    const hasFile = fileInput.files && fileInput.files.length > 0;
+    const hasUrl = urlInput.value.trim().length > 0;
+    if (!hasFile && !hasUrl) {
+      fileInput.click();
+      return;
+    }
+  }
+
+  btn.disabled = true;
+  sbtn.disabled = true;
+  st.className = "status";
+  st.textContent = "正在生成超清跟谱页…";
+
+  try {
+    const resp = await fetch("/api/generate", { method: "POST", body: fd });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || "生成失败");
+
+    st.className = "status ok";
+    st.textContent = `已完成（${data.rows} 排 · ${data.notes} 音 · ${data.size_kb} KB · ${data.elapsed_sec}s）`;
+
+    $("#resTitle").textContent = data.title;
+    $("#resMeta").textContent = `${data.rows} 排 · ${data.notes} 音 · ${data.size_kb} KB`;
+    $("#openBtn").href = data.view_url;
+    $("#dlBtn").href = data.download_url;
+
+    const targetBase = serverInfo.https_url || serverInfo.http_url || "";
+    const fullUrl = targetBase + data.view_url;
+    const label = serverInfo.lan_enabled ? "手机打开" : "访问链接";
+    $("#phoneLinks").innerHTML = `${label}：<a href="${escapeHtml(fullUrl)}" target="_blank">${escapeHtml(fullUrl)}</a>`;
+
+    if (data.preview_b64) {
+      $("#previewImg").src = "data:image/jpeg;base64," + data.preview_b64;
+      $("#previewWrap").style.display = "block";
+    } else {
+      $("#previewWrap").style.display = "none";
+    }
+    $("#resultBox").classList.add("show");
+    $("#optPanel").classList.remove("show");
+    $("#histPanel").classList.remove("show");
+    loadInfo();
+  } catch (err) {
+    st.className = "status err";
+    st.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    sbtn.disabled = false;
+  }
+}
+
+$("#uploadForm").onsubmit = e => { e.preventDefault(); submitGeneration(false); };
+$("#sampleBtn").onclick = () => submitGeneration(true);
+
+loadInfo();
+</script>
+</body>
+</html>
