@@ -5,7 +5,8 @@
 			"path": "program"
 		},
 		{
-			"path": "../DeepGuqin-Antigravity-Project"
+			"name": "app",
+			"path": "app"
 		}
 	],
 	"settings": {}

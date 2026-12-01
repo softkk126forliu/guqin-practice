@@ -1,0 +1,21 @@
+{
+  "appId": "com.deepguqin.app",
+  "appName": "琴韵古琴陪练",
+  "webDir": "www",
+  "backgroundColor": "#e6e0d2",
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "capacitor",
+    "allowNavigation": []
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#e6e0d2"
+  },
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "scrollEnabled": true,
+    "backgroundColor": "#e6e0d2"
+  }
+}

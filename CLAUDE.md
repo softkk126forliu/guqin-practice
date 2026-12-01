@@ -2,7 +2,7 @@
 
 本文件放在仓库根目录，给 Claude Code 使用。项目规则与同目录的 `AGENTS.md` 一致，请先完整阅读 `AGENTS.md`，再按下面的补充执行。
 
-仓库根目录是 `古琴陪练/`（Git 根）。`program/` 是 HTML 网页版陪练程序；旁边的 `DeepGuqin-Antigravity-Project`（DeepGuqin）是计划中的 iOS 和 Android 版本，同为独立项目。不要混用代码或依赖，也不要把移动端实现写进 `program/`。
+仓库根目录是 `古琴陪练/`（Git 根）。`program/` 是 HTML 网页版陪练程序与制谱流水线；顶层 `app/` 是 Capacitor 6 双端移动应用工程（Android 现阶段 + iOS 预留），与 `program/` 平级隔离。不要把移动端实现或 npm 依赖写进 `program/`，跟谱页逻辑统一在 `program/` 维护后单向同步至 `app/www/`。
 
 ## 开始一项任务前
 

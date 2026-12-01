@@ -4,10 +4,10 @@
 
 仓库根目录是 `古琴陪练/`（Git 根）。分工如下：
 
-- `program/`：HTML 网页版陪练程序（当前的单文件跟谱页和相关材料）。
-- 旁边的 `DeepGuqin-Antigravity-Project`（DeepGuqin）：计划中的 iOS 和 Android 版本，是另一个独立项目。
+- `program/`：HTML 网页版陪练程序（当前的单文件跟谱页、模板与制谱流水线）。
+- `app/`：Capacitor 6 跨端移动应用工程（Android 现阶段 + iOS 预留），与 `program/` 平级隔离，通过 `npm run sync:web` 单向同步最新单页。
 
-两边不要混用代码或依赖；在本仓库只改 HTML 网页版，不要把移动端实现写进 `program/`。
+两边保持单向依赖：`program/` 不依赖 `app/`，不要把移动端代码或 npm 依赖写进 `program/`；也不要在 `app/` 里手工修改跟谱页逻辑（跟谱页改动一律在 `program/` 完成再同步）。
 
 ## 项目目标
 

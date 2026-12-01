@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>琴韵古琴陪练</title>
+<style>
+:root {
+  --desk: #e6e0d2;
+  --paper: #fcf9f0;
+  --paper-border: #dcd3c0;
+  --bar: #23201c;
+  --bar-border: #3a352f;
+  --bar-fg: #f2ede2;
+  --bar-muted: #b0a798;
+  --ink: #241f1a;
+  --ink-muted: #6e6357;
+  --acc: #b83728;
+  --acc-soft: rgba(184, 55, 40, 0.12);
+  --dai: #2d5a7b;
+  --dai-soft: rgba(45, 90, 123, 0.12);
+  --danger: #a82b20;
+  box-sizing: border-box;
+}
+*, *::before, *::after { box-sizing: inherit; }
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--desk);
+  color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+}
+
+/* ---------- 曲库视图 ---------- */
+#libraryView {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+#libraryView.hidden { display: none; }
+
+.lib-header {
+  background: var(--bar);
+  color: var(--bar-fg);
+  border-bottom: 1px solid var(--bar-border);
+  padding: calc(12px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.lib-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.lib-brand h1 {
+  margin: 0;
+  font: 600 19px/1.25 "Songti SC", "Noto Serif SC", "STSong", serif;
+  letter-spacing: 0.1em;
+  color: #fff;
+}
+.lib-brand span {
+  font-size: 12px;
+  color: var(--bar-muted);
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--bar-fg);
+  border-radius: 10px;
+  padding: 9px 14px;
+  font: 600 13.5px/1.2 inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.btn:active { transform: scale(0.97); }
+.btn-primary {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: #fff;
+}
+.btn-open {
+  background: var(--dai);
+  border-color: var(--dai);
+  color: #fff;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.btn-del {
+  background: transparent;
+  border: 1px solid #d5c7b4;
+  color: var(--danger);
+  padding: 8px 11px;
+  font-size: 13px;
+}
+
+.lib-main {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px max(16px, env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+}
+.lib-inner {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.section-title {
+  margin: 4px 2px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.score-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.score-card {
+  background: var(--paper);
+  border: 1px solid var(--paper-border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 2px 8px rgba(45, 34, 22, 0.06);
+}
+.score-info {
+  min-width: 0;
+  flex: 1;
+}
+.score-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.score-title {
+  font: 600 16px/1.35 "Songti SC", "Noto Serif SC", "STSong", serif;
+  color: var(--ink);
+  word-break: break-word;
+}
+.badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.badge-builtin {
+  background: var(--dai-soft);
+  color: var(--dai);
+}
+.badge-imported {
+  background: var(--acc-soft);
+  color: var(--acc);
+}
+.score-meta {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.score-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.empty-hint {
+  background: rgba(252, 249, 240, 0.72);
+  border: 1px dashed var(--paper-border);
+  border-radius: 12px;
+  padding: 18px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.tip-box {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.6;
+  padding: 4px 2px;
+}
+
+/* ---------- 跟谱播放容器视图 ---------- */
+#playerView {
+  display: none;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--desk);
+}
+#playerView.active { display: flex; }
+
+.player-bar {
+  background: #1b1815;
+  color: var(--bar-fg);
+  border-bottom: 1px solid var(--bar-border);
+  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+  height: calc(38px + env(safe-area-inset-top, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.player-bar.hidden-imm { display: none; }
+.back-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #f2ede2;
+  font: 600 13.5px/1 inherit;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.back-btn:active { background: rgba(255, 255, 255, 0.12); }
+.player-title {
+  flex: 1;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bar-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-bar-spacer {
+  width: 64px;
+  flex-shrink: 0;
+}
+
+#playerFrame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  display: block;
+  background: var(--desk);
+}
+
+/* ---------- 轻提示 Toast ---------- */
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%) translateY(16px);
+  background: rgba(28, 24, 20, 0.92);
+  color: #fff;
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  z-index: 999;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+#toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+@media (max-width: 520px) {
+  .score-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .score-actions {
+    justify-content: flex-end;
+  }
+}
+</style>
+</head>
+<body>
+
+<section id="libraryView" aria-label="琴谱曲库">
+  <header class="lib-header">
+    <div class="lib-brand">
+      <h1>琴韵古琴陪练</h1>
+      <span>离线听音跟谱 · Android / iOS 双端</span>
+    </div>
+    <button id="importBtn" class="btn btn-primary" type="button">＋ 导入本地琴谱</button>
+    <input id="fileInput" type="file" accept=".html,.htm,text/html" hidden>
+  </header>
+
+  <main class="lib-main">
+    <div class="lib-inner">
+      <div class="section-title">
+        <span>内置琴谱</span>
+      </div>
+      <div id="builtinList" class="score-list"></div>
+
+      <div class="section-title">
+        <span>已导入的本地琴谱</span>
+        <span id="importedCount">0 首</span>
+      </div>
+      <div id="importedList" class="score-list"></div>
+
+      <div class="tip-box">
+        支持导入由 <code>guqin_page.py</code> 或本地上传台生成的离线单文件跟谱 <code>.html</code>。所有琴谱与听音处理均在设备本地离线完成，不上传服务器。
+      </div>
+    </div>
+  </main>
+</section>
+
+<section id="playerView" aria-label="跟谱工作台">
+  <div id="playerBar" class="player-bar">
+    <button id="backBtn" class="back-btn" type="button">‹ 曲库</button>
+    <div id="playerTitle" class="player-title"></div>
+    <div class="player-bar-spacer" aria-hidden="true"></div>
+  </div>
+  <iframe
+    id="playerFrame"
+    title="古琴跟谱页"
+    allow="microphone; autoplay"
+  ></iframe>
+</section>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const DB_NAME = 'deepguqin_library_v1';
+  const DB_VERSION = 1;
+  const STORE_NAME = 'scores';
+  const MAX_IMPORT_BYTES = 25 * 1024 * 1024; // 25 MB 上限，避免移动设备内存压力
+
+  const BUILTIN_SCORES = [
+    {
+      id: 'builtin:baisuzhen',
+      title: '青城山下白素贞',
+      subtitle: '15 排 · 173 音 · Neon 对谱精简版',
+      url: 'scores/baisuzhen.html',
+      builtin: true
+    }
+  ];
+
+  const EXTERNAL_ASSET_PATTERNS = [
+    /<script\b[^>]*\bsrc\s*=\s*["']https?:\/\//i,
+    /<link\b[^>]*\bhref\s*=\s*["']https?:\/\//i
+  ];
+
+  const libraryView = document.getElementById('libraryView');
+  const playerView = document.getElementById('playerView');
+  const playerBar = document.getElementById('playerBar');
+  const playerTitle = document.getElementById('playerTitle');
+  const playerFrame = document.getElementById('playerFrame');
+  const builtinList = document.getElementById('builtinList');
+  const importedList = document.getElementById('importedList');
+  const importedCount = document.getElementById('importedCount');
+  const importBtn = document.getElementById('importBtn');
+  const fileInput = document.getElementById('fileInput');
+  const backBtn = document.getElementById('backBtn');
+  const toastEl = document.getElementById('toast');
+
+  let toastTimer = null;
+  let immObserver = null;
+  let playerOpen = false;
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  }
+
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('无法打开本地曲库数据库'));
+    });
+  }
+
+  async function listImportedScores() {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => {
+        const items = (req.result || []).sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0));
+        resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveImportedScore(record) {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function deleteImportedScore(id) {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  function extractTitle(html, fileName) {
+    const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (m && m[1]) {
+      const cleaned = m[1].replace(/\s+/g, ' ').trim().replace(/^古琴跟谱\s*[·・:-]\s*/, '');
+      if (cleaned) return cleaned;
+    }
+    return fileName.replace(/\.(html|htm)$/i, '').trim() || '未命名琴谱';
+  }
+
+  function formatSize(bytes) {
+    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function createScoreCard(score) {
+    const card = document.createElement('div');
+    card.className = 'score-card';
+
+    const info = document.createElement('div');
+    info.className = 'score-info';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'score-title-row';
+
+    const title = document.createElement('div');
+    title.className = 'score-title';
+    title.textContent = score.title;
+
+    const badge = document.createElement('span');
+    badge.className = `badge ${score.builtin ? 'badge-builtin' : 'badge-imported'}`;
+    badge.textContent = score.builtin ? '内置基线' : '本地导入';
+
+    titleRow.append(title, badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'score-meta';
+    meta.textContent = score.builtin
+      ? score.subtitle
+      : `${formatSize(score.size)} · 导入于 ${formatDate(score.importedAt)}`;
+
+    info.append(titleRow, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'score-actions';
+
+    const openBtn = document.createElement('button');
+    openBtn.className = 'btn btn-open';
+    openBtn.type = 'button';
+    openBtn.textContent = '开始跟谱';
+    openBtn.addEventListener('click', () => openScore(score));
+    actions.appendChild(openBtn);
+
+    if (!score.builtin) {
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn btn-del';
+      delBtn.type = 'button';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`确定删除已导入的《${score.title}》吗？`)) return;
+        try {
+          await deleteImportedScore(score.id);
+          await renderLibrary();
+          showToast(`已删除《${score.title}》`);
+        } catch (err) {
+          showToast(`删除失败：${err.message || err}`);
+        }
+      });
+      actions.appendChild(delBtn);
+    }
+
+    card.append(info, actions);
+    return card;
+  }
+
+  async function renderLibrary() {
+    builtinList.innerHTML = '';
+    for (const item of BUILTIN_SCORES) {
+      builtinList.appendChild(createScoreCard(item));
+    }
+
+    importedList.innerHTML = '';
+    try {
+      const imported = await listImportedScores();
+      importedCount.textContent = `${imported.length} 首`;
+      if (imported.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-hint';
+        empty.textContent = '暂无导入琴谱，点击右上角「＋ 导入本地琴谱」选择单文件 .html 即可离线跟弹。';
+        importedList.appendChild(empty);
+      } else {
+        for (const item of imported) {
+          importedList.appendChild(createScoreCard(item));
+        }
+      }
+    } catch (err) {
+      importedCount.textContent = '读取失败';
+      showToast(`读取本地曲库失败：${err.message || err}`);
+    }
+  }
+
+  function detachImmObserver() {
+    if (immObserver) {
+      immObserver.disconnect();
+      immObserver = null;
+    }
+    playerBar.classList.remove('hidden-imm');
+  }
+
+  function syncPlayerImmState() {
+    try {
+      const doc = playerFrame.contentDocument;
+      if (!doc || !doc.body) return;
+      const isImm = doc.body.classList.contains('imm');
+      playerBar.classList.toggle('hidden-imm', isImm);
+    } catch (_) {
+      // ignore if frame not ready
+    }
+  }
+
+  function attachImmObserver() {
+    detachImmObserver();
+    try {
+      const doc = playerFrame.contentDocument;
+      if (!doc || !doc.body) return;
+      syncPlayerImmState();
+      immObserver = new MutationObserver(() => {
+        syncPlayerImmState();
+        triggerInnerDrawLens();
+      });
+      immObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function triggerInnerDrawLens() {
+    try {
+      const win = playerFrame.contentWindow;
+      if (win && typeof win.drawLens === 'function') {
+        win.drawLens();
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function openScore(score) {
+    detachImmObserver();
+    playerTitle.textContent = score.title;
+    libraryView.classList.add('hidden');
+    playerView.classList.add('active');
+    playerOpen = true;
+
+    if (!window.history.state || window.history.state.view !== 'player') {
+      window.history.pushState({ view: 'player', scoreId: score.id }, '');
+    }
+
+    if (score.builtin) {
+      playerFrame.removeAttribute('srcdoc');
+      playerFrame.src = score.url;
+    } else {
+      playerFrame.removeAttribute('src');
+      playerFrame.srcdoc = score.html;
+    }
+  }
+
+  function closePlayer(fromPopState = false) {
+    if (!playerOpen) return;
+    detachImmObserver();
+    playerOpen = false;
+    playerFrame.removeAttribute('srcdoc');
+    playerFrame.src = 'about:blank';
+    playerView.classList.remove('active');
+    libraryView.classList.remove('hidden');
+    if (!fromPopState && window.history.state && window.history.state.view === 'player') {
+      window.history.back();
+    }
+  }
+
+  playerFrame.addEventListener('load', () => {
+    if (!playerOpen) return;
+    attachImmObserver();
+    setTimeout(triggerInnerDrawLens, 80);
+  });
+
+  backBtn.addEventListener('click', () => closePlayer(false));
+
+  window.addEventListener('popstate', () => {
+    if (playerOpen) closePlayer(true);
+  });
+
+  importBtn.addEventListener('click', () => {
+    fileInput.value = '';
+    fileInput.click();
+  });
+
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    if (!/\.(html|htm)$/i.test(file.name)) {
+      showToast('仅支持导入 .html 单文件跟谱页');
+      return;
+    }
+    if (file.size > MAX_IMPORT_BYTES) {
+      showToast('文件超过 25 MB 上限，无法导入');
+      return;
+    }
+    try {
+      const html = await file.text();
+      if (!/<html[\s>]/i.test(html) || !/<script[\s>]/i.test(html)) {
+        showToast('该文件不是有效的单文件跟谱 HTML');
+        return;
+      }
+      for (const pat of EXTERNAL_ASSET_PATTERNS) {
+        if (pat.test(html)) {
+          showToast('检测到外部网络资源引用，仅允许导入纯离线单文件琴谱');
+          return;
+        }
+      }
+      const record = {
+        id: `imported:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        title: extractTitle(html, file.name),
+        fileName: file.name,
+        size: file.size,
+        importedAt: Date.now(),
+        html,
+        builtin: false
+      };
+      await saveImportedScore(record);
+      await renderLibrary();
+      showToast(`已导入《${record.title}》`);
+    } catch (err) {
+      showToast(`导入失败：${err.message || err}`);
+    }
+  });
+
+  // 供 Android/iOS 原生层在横竖屏旋转后触发领奏镜 Canvas 重绘
+  window.__deepGuqinRelayout = () => {
+    if (playerOpen) {
+      triggerInnerDrawLens();
+    }
+  };
+
+  renderLibrary();
+})();
+</script>
+</body>
+</html>
