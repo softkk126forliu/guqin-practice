@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">琴韵古琴陪练</string>
+    <string name="title_activity_main">琴韵古琴陪练</string>
+    <string name="package_name">com.deepguqin.app</string>
+    <string name="custom_url_scheme">com.deepguqin.app</string>
+</resources>
