@@ -651,10 +651,7 @@ nav.botbar .mt-pill {
   font-size: 12.5px;
   color: var(--ink-muted);
   line-height: 1.5;
-  font-variant-numeric: tabular-nums;
 }
-#posSub b.hit { color: var(--ok); }
-#posSub b.miss { color: var(--warn); }
 
 .ctrl-row {
   display: flex;
@@ -1075,13 +1072,13 @@ dialog textarea {
     </div>
 
     <div class="insp-card">
-      <div class="insp-title"><span>听音跟谱统计</span></div>
-      <div id="posSub">点谱任意音可直接定位 · 命中 <b class="hit" id="hitCnt">0</b> · 待校准 <b class="miss" id="missCnt">0</b></div>
+      <div class="insp-title"><span>跟谱提示</span></div>
+      <div id="posSub">点谱任意音可直接定位，开始听音后光标随弹奏推进</div>
     </div>
 
     <div class="insp-card">
       <div class="insp-title"><span>节奏与听音</span></div>
-      <label class="ctrl-row" title="智能伴随：弹响首音后按节奏平滑推进并用麦克风实时校准；纯听音：严格等待每个音匹配才推进">
+      <label class="ctrl-row" title="智能伴随：弹响首音后仅在新起音或音高匹配时推进（停琴即停）；纯听音：严格等待当前音匹配才推进">
         <div class="ctrl-row-head">跟谱模式</div>
         <select id="followMode">
           <option value="smart" selected>智能伴随 (推荐)</option>
@@ -1280,9 +1277,223 @@ function effMidiOf(midi, isHarm) {
   return isHarm ? Math.min(83, midi + 12) : midi;
 }
 
+/* === FOLLOW_ENGINE_START === */
+function createFollowEngine(cells, getBpm, getDur) {
+  const st = {
+    idx: 0,
+    env: 0,
+    onsetTime: -Infinity,
+    pitchHist: [],
+    lastAdvPcs: [],
+    lastWarnTime: -Infinity,
+    noteEnterTime: 0,
+    smartStarted: false,
+    restHoldMs: 0,
+    lastHitIdx: -1,
+    lastSpd: 1,
+    warnSet: new Set()
+  };
+
+  function skipRests(spd) {
+    const effSpd = spd > 0 ? spd : 1;
+    let added = 0;
+    while (st.idx < cells.length && cells[st.idx].rest) {
+      const c = cells[st.idx];
+      added += getDur(st.idx) * (60000 / (getBpm(c.r) * effSpd));
+      st.idx++;
+    }
+    if (added > 0) st.restHoldMs += added;
+    return st.idx;
+  }
+
+  function advanceTo(newIdx, now, spd) {
+    st.idx = Math.max(0, Math.min(cells.length, newIdx));
+    st.restHoldMs = 0;
+    skipRests(spd);
+    st.noteEnterTime = now;
+    return st.idx;
+  }
+
+  function start(now, spd) {
+    const effSpd = spd > 0 ? spd : 1;
+    st.env = 0;
+    st.onsetTime = -Infinity;
+    st.pitchHist = [];
+    st.lastAdvPcs = [];
+    st.lastWarnTime = -Infinity;
+    st.smartStarted = false;
+    st.restHoldMs = 0;
+    st.lastHitIdx = -1;
+    st.lastSpd = effSpd;
+    skipRests(effSpd);
+    st.noteEnterTime = now;
+    return st.idx;
+  }
+
+  function reset(now, spd) {
+    st.idx = 0;
+    st.env = 0;
+    st.onsetTime = -Infinity;
+    st.pitchHist = [];
+    st.lastAdvPcs = [];
+    st.lastWarnTime = -Infinity;
+    st.noteEnterTime = now || 0;
+    st.smartStarted = false;
+    st.restHoldMs = 0;
+    st.lastHitIdx = -1;
+    st.lastSpd = spd > 0 ? spd : 1;
+    st.warnSet.clear();
+    return st.idx;
+  }
+
+  function jumpTo(newIdx, now, clearWarn = false) {
+    st.idx = Math.max(0, Math.min(cells.length, newIdx));
+    st.pitchHist = [];
+    st.onsetTime = -Infinity;
+    st.lastAdvPcs = [];
+    st.lastHitIdx = -1;
+    st.smartStarted = false;
+    st.restHoldMs = 0;
+    if (clearWarn) st.warnSet.delete(st.idx);
+    if (typeof now === "number") st.noteEnterTime = now;
+    return st.idx;
+  }
+
+  function reschedule(now, spd) {
+    const effSpd = spd > 0 ? spd : 1;
+    const anchor = st.lastHitIdx >= 0 ? st.lastHitIdx : st.idx;
+    const c = cells[anchor];
+    if (!c) { st.lastSpd = effSpd; return; }
+    const full = getDur(anchor) * (60000 / (getBpm(c.r) * effSpd)) + st.restHoldMs;
+    const elapsedOld = st.noteEnterTime ? Math.max(0, now - st.noteEnterTime) : 0;
+    const oldSpd = st.lastSpd > 0 ? st.lastSpd : effSpd;
+    const elapsedScaled = elapsedOld * (oldSpd / effSpd);
+    st.restHoldMs = st.restHoldMs * (oldSpd / effSpd);
+    st.noteEnterTime = now - Math.min(elapsedScaled, full);
+    st.lastSpd = effSpd;
+  }
+
+  function step(frame) {
+    const { now, rms, micMuted, mode, spd, sens } = frame;
+    const effSpd = spd > 0 ? spd : 1;
+    const gate = 0.028 / (sens > 0 ? sens : 6);
+    const meterPct = Math.min(100, (rms / gate) * 28);
+
+    if (st.idx >= cells.length) {
+      return { action: "done", idx: st.idx, meterPct: 0, heardMidi: -1, heardFreq: -1 };
+    }
+    if (micMuted) {
+      return { action: "muted", idx: st.idx, meterPct: 0, heardMidi: -1, heardFreq: -1 };
+    }
+
+    // 快起慢放包络：检出起音时立刻把 env 抬升到当前峰值，防止单次拨弦连续多帧重复触发 isOnset
+    const isOnset = rms > gate && rms > st.env * 1.55;
+    if (isOnset) {
+      st.onsetTime = now;
+      st.env = rms;
+    } else if (rms > st.env) {
+      st.env = rms;
+    } else {
+      st.env = st.env * 0.84 + rms * 0.16;
+    }
+
+    const cur = cells[st.idx];
+    const isSmart = mode === "smart";
+    const anchorIdx = st.lastHitIdx >= 0 ? st.lastHitIdx : st.idx;
+    const anchor = cells[anchorIdx] || cur;
+    const expectedMs = getDur(anchorIdx) * (60000 / (getBpm(anchor.r) * effSpd)) + st.restHoldMs;
+
+    // 智能伴随（方案 A）：仅在有明确新起音（onset）且达到节拍门槛时推进，
+    // 移除仅凭余音持续时间自动盲推的分支，确保停琴即停。
+    if (isSmart && st.smartStarted && st.idx < cells.length && (now - st.onsetTime) < 280) {
+      const elapsed = now - st.noteEnterTime;
+      if (elapsed >= expectedMs * 0.92) {
+        const prevCell = cells[st.idx];
+        st.lastHitIdx = st.idx;
+        st.lastAdvPcs = prevCell && Array.isArray(prevCell.pcs) ? prevCell.pcs.slice() : [];
+        st.onsetTime = -Infinity;
+        st.pitchHist = [];
+        advanceTo(st.idx + 1, now, effSpd);
+        return { action: "advance_onset", idx: st.idx, meterPct, heardMidi: -1, heardFreq: -1 };
+      }
+    }
+
+    if (rms < gate) {
+      st.pitchHist = [];
+      return { action: "quiet", idx: st.idx, meterPct, heardMidi: -1, heardFreq: -1 };
+    }
+
+    const f = typeof frame.getFreq === "function" ? frame.getFreq() : frame.freq;
+    if (!(f > 0)) {
+      st.pitchHist = [];
+      return { action: "no_pitch", idx: st.idx, meterPct, heardMidi: -1, heardFreq: -1 };
+    }
+
+    const m = Math.round(69 + 12 * Math.log2(f / 440));
+    const pc = ((m % 12) + 12) % 12;
+
+    st.pitchHist.push(pc);
+    if (st.pitchHist.length > 2) st.pitchHist.shift();
+    skipRests(effSpd);
+    if (st.pitchHist.length < 2 || st.pitchHist.some(p => p !== pc) || st.idx >= cells.length) {
+      return { action: "listening", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
+    }
+
+    const fresh = (now - st.onsetTime) < 680;
+    let matchOffset = -1, lookCnt = 0;
+    // 纯听音（strict）只认当前音；智能伴随（smart）允许最多前瞻 3 个非休止音
+    const maxLook = isSmart ? 3 : 1;
+    for (let k = 0; st.idx + k < cells.length && lookCnt < maxLook; k++) {
+      const c = cells[st.idx + k];
+      if (c.rest) continue;
+      if (c.pcs.includes(pc)) { matchOffset = k; break; }
+      lookCnt++;
+    }
+
+    if (matchOffset >= 0) {
+      const isRepeatPc = st.lastAdvPcs.includes(pc);
+      if ((lookCnt > 0 || isRepeatPc) && !fresh) {
+        return { action: "hold_same_or_stale", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
+      }
+      st.smartStarted = true;
+      st.lastHitIdx = st.idx + matchOffset;
+      const skipped = [];
+      for (let q = 0; q < matchOffset; q++) {
+        if (!cells[st.idx + q].rest) {
+          st.warnSet.add(st.idx + q);
+          skipped.push(st.idx + q);
+        }
+      }
+      st.lastAdvPcs = [pc];
+      st.onsetTime = -Infinity;
+      st.pitchHist = [];
+      advanceTo(st.idx + matchOffset + 1, now, effSpd);
+      return {
+        action: lookCnt > 0 ? "advance_lookahead" : "advance_pitch",
+        idx: st.idx,
+        skipped,
+        meterPct,
+        heardMidi: m,
+        heardFreq: f
+      };
+    }
+
+    if (fresh && (now - st.lastWarnTime) > 520) {
+      st.lastWarnTime = now;
+      st.warnSet.add(st.idx);
+      return { action: "mismatch", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
+    }
+    return { action: "listening", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
+  }
+
+  return { state: st, skipRests, advanceTo, start, reset, jumpTo, reschedule, step };
+}
+/* === FOLLOW_ENGINE_END === */
+
 /* ---------- 3. 状态与领奏放大窗渲染 ---------- */
-let idx = 0, hit = 0, miss = 0;
-const warnSet = new Set();
+const follow = createFollowEngine(CELLS, r => BPM[r], i => DUR[i]);
+let idx = 0;
+const warnSet = follow.state.warnSet;
 
 function findNextIdx(curIdx) {
   for (let k = curIdx + 1; k < CELLS.length; k++) {
@@ -1403,8 +1614,6 @@ function updateUI(scroll = true) {
   } else {
     $("#posText").textContent = `已完成 (${CELLS.length} 音)`;
   }
-  $("#hitCnt").textContent = hit;
-  $("#missCnt").textContent = miss;
   drawLens();
 
   if (scroll && mkEls[safeIdx]) {
@@ -1418,6 +1627,7 @@ function updateUI(scroll = true) {
 
 function setIdx(newIdx, scroll = true) {
   idx = Math.max(0, Math.min(CELLS.length, newIdx));
+  follow.state.idx = idx;
   updateUI(scroll);
 }
 
@@ -1637,18 +1847,7 @@ function yinPitch(buf, sr) {
 }
 
 let mac = null, analyser = null, micStream = null, micBuf = null, micTimer = 0;
-let env = 0, onsetTime = 0, pitchHist = [], lastAdvPc = -1, lastMissTime = 0;
-let noteEnterTime = 0, smartStarted = false, lastSoundTime = 0;
-let micStarting = false, restHoldMs = 0, lastHitIdx = -1, lastSpd = 1;
-
-function skipRests() {
-  restHoldMs = 0;
-  const spd = +$("#spd").value / 100 || 1;
-  while (idx < CELLS.length && CELLS[idx].rest) {
-    restHoldMs += CELLS[idx].d * (60000 / (BPM[CELLS[idx].r] * spd));
-    idx++;
-  }
-}
+let micStarting = false;
 
 async function startMic() {
   if (micStarting) return;
@@ -1664,11 +1863,8 @@ async function startMic() {
     analyser.fftSize = 4096;
     mac.createMediaStreamSource(micStream).connect(analyser);
     micBuf = new Float32Array(4096);
-    skipRests();
-    setIdx(idx);
-    noteEnterTime = performance.now() + (restHoldMs ? -restHoldMs : 0);
-    smartStarted = false;
-    lastSoundTime = 0;
+    const spd = +$("#spd").value / 100 || 1;
+    setIdx(follow.start(performance.now(), spd));
     micTimer = setInterval(micTick, 45);
     document.body.classList.add("mic-on");
     $("#micBtn").textContent = "⏹ 停止听音";
@@ -1700,91 +1896,35 @@ function stopMic() {
   $("#meterBar").style.width = "0%";
 }
 
-function advanceTo(newIdx) {
-  idx = newIdx;
-  skipRests();
-  noteEnterTime = performance.now();
-  setIdx(idx);
-}
-
 function micTick() {
   if (!analyser || idx >= CELLS.length) return;
-  if (performance.now() < micMuteUntil) return; // 点击查音/节拍器发声时防自激屏蔽
+  const now = performance.now();
+  if (now < micMuteUntil) return; // 点击查音/节拍器发声时防自激屏蔽
   analyser.getFloatTimeDomainData(micBuf);
   let sum = 0;
   for (let i = 0; i < micBuf.length; i++) sum += micBuf[i] * micBuf[i];
   const rms = Math.sqrt(sum / micBuf.length);
-  const gate = 0.028 / (+$("#sens").value);
-  $("#meterBar").style.width = Math.min(100, (rms / gate) * 28) + "%";
 
-  const now = performance.now();
-  const isOnset = rms > gate && rms > env * 1.55;
-  if (isOnset) onsetTime = now;
-  env = env * 0.84 + rms * 0.16;
+  const res = follow.step({
+    now,
+    rms,
+    getFreq: () => yinPitch(micBuf, mac.sampleRate),
+    micMuted: false,
+    mode: $("#followMode").value,
+    spd: +$("#spd").value / 100 || 1,
+    sens: +$("#sens").value
+  });
+  $("#meterBar").style.width = res.meterPct + "%";
 
-  const cur = CELLS[idx];
-  const spd = +$("#spd").value / 100;
-  const isSmart = $("#followMode").value === "smart";
-  const anchorIdx = (typeof lastHitIdx === "number" && lastHitIdx >= 0) ? lastHitIdx : idx;
-  const anchor = CELLS[anchorIdx] || cur;
-  const expectedMs = DUR[anchorIdx] * (60000 / (BPM[anchor.r] * spd));
-
-  if (isSmart && smartStarted && idx < CELLS.length) {
-    const elapsed = now - noteEnterTime;
-    if (elapsed >= expectedMs * 0.92 && (now - onsetTime < 280 || (now - lastSoundTime < 1800 && elapsed >= expectedMs * 1.35))) {
-      hit++;
-      onsetTime = 0;
-      pitchHist = [];
-      advanceTo(idx + 1);
-      return;
-    }
+  if (res.heardMidi >= 0) {
+    $("#hearText").textContent = `听到 ${midiName(res.heardMidi)} (${res.heardFreq.toFixed(0)}Hz)`;
+  } else if (res.action === "quiet" && !follow.state.smartStarted) {
+    $("#hearText").textContent = "等待琴声…";
   }
 
-  if (rms < gate) {
-    pitchHist = [];
-    if (!smartStarted) $("#hearText").textContent = "等待琴声…";
-    return;
-  }
-
-  lastSoundTime = now;
-  const f = yinPitch(micBuf, mac.sampleRate);
-  if (f < 0) { pitchHist = []; return; }
-
-  const m = Math.round(69 + 12 * Math.log2(f / 440));
-  const pc = ((m % 12) + 12) % 12;
-  $("#hearText").textContent = `听到 ${midiName(m)} (${f.toFixed(0)}Hz)`;
-
-  pitchHist.push(pc);
-  if (pitchHist.length > 2) pitchHist.shift();
-  skipRests();
-  if (pitchHist.length < 2 || pitchHist.some(p => p !== pc) || idx >= CELLS.length) return;
-
-  const fresh = now - onsetTime < 680;
-  let matchOffset = -1, lookCnt = 0;
-  const maxLook = isSmart ? 3 : 1;
-  for (let k = 0; idx + k < CELLS.length && lookCnt < maxLook; k++) {
-    const c = CELLS[idx + k];
-    if (c.rest) continue;
-    if (c.pcs.includes(pc)) { matchOffset = k; break; }
-    lookCnt++;
-  }
-
-  if (matchOffset >= 0) {
-    if ((lookCnt > 0 || pc === lastAdvPc) && !fresh) return;
-    smartStarted = true;
-    hit++;
-    lastHitIdx = idx + matchOffset;
-    for (let q = 0; q < matchOffset; q++) {
-      if (!CELLS[idx + q].rest) warnSet.add(idx + q);
-    }
-    lastAdvPc = pc;
-    onsetTime = 0;
-    pitchHist = [];
-    advanceTo(idx + matchOffset + 1);
-  } else if (fresh && now - lastMissTime > 520) {
-    lastMissTime = now;
-    miss++;
-    warnSet.add(idx);
+  if (res.action === "advance_onset" || res.action === "advance_pitch" || res.action === "advance_lookahead") {
+    setIdx(res.idx);
+  } else if (res.action === "mismatch") {
     updateUI(false);
   }
 }
@@ -1801,23 +1941,22 @@ $("#drawerBtn").onclick = () => setDrawer(!document.body.classList.contains("dra
 $("#drawerCloseBtn").onclick = () => setDrawer(false);
 $("#sheetBackdrop").onclick = () => setDrawer(false);
 
-$("#prevBtn").onclick = () => { lastAdvPc = -1; setIdx(idx - 1); previewCell(idx); };
-$("#nextBtn").onclick = () => { lastAdvPc = -1; setIdx(idx + 1); previewCell(idx); };
+$("#prevBtn").onclick = () => { setIdx(follow.jumpTo(idx - 1, performance.now())); previewCell(idx); };
+$("#nextBtn").onclick = () => { setIdx(follow.jumpTo(idx + 1, performance.now())); previewCell(idx); };
 $("#prevRowBtn").onclick = () => {
   const curRow = CELLS[Math.min(idx, CELLS.length - 1)].r;
   const targetRow = Math.max(0, curRow - 1);
   const firstIdx = CELLS.findIndex(c => c.r === targetRow);
-  if (firstIdx >= 0) setIdx(firstIdx);
+  if (firstIdx >= 0) setIdx(follow.jumpTo(firstIdx, performance.now()));
 };
 $("#nextRowBtn").onclick = () => {
   const curRow = CELLS[Math.min(idx, CELLS.length - 1)].r;
   const targetRow = Math.min(ROWS.length - 1, curRow + 1);
   const firstIdx = CELLS.findIndex(c => c.r === targetRow);
-  if (firstIdx >= 0) setIdx(firstIdx);
+  if (firstIdx >= 0) setIdx(follow.jumpTo(firstIdx, performance.now()));
 };
 $("#rstBtn").onclick = () => {
-  hit = 0; miss = 0; warnSet.clear(); lastAdvPc = -1; smartStarted = false;
-  setIdx(0);
+  setIdx(follow.reset(performance.now(), +$("#spd").value / 100 || 1));
   $("#sc").scrollTo({ top: 0, behavior: "smooth" });
 };
 
@@ -1825,24 +1964,12 @@ paper.addEventListener("click", e => {
   const mk = e.target.closest(".mk");
   if (!mk) return;
   const i = +mk.dataset.i;
-  lastAdvPc = -1;
-  warnSet.delete(i);
-  noteEnterTime = performance.now();
-  setIdx(i, false);
+  setIdx(follow.jumpTo(i, performance.now(), true), false);
   previewCell(i);
 });
 
 function rescheduleAfterTimingChange() {
-  const spd = +$("#spd").value / 100 || 1;
-  const anchor = (typeof lastHitIdx === "number" && lastHitIdx >= 0) ? lastHitIdx : idx;
-  const c = CELLS[anchor];
-  if (!c) return;
-  const full = DUR[anchor] * (60000 / (BPM[c.r] * spd));
-  const elapsedOld = noteEnterTime ? (performance.now() - noteEnterTime) : 0;
-  const oldSpd = (typeof lastSpd === "number" && lastSpd > 0) ? lastSpd : spd;
-  const elapsedScaled = elapsedOld * (oldSpd / spd);
-  noteEnterTime = performance.now() - Math.min(elapsedScaled, full);
-  lastSpd = spd;
+  follow.reschedule(performance.now(), +$("#spd").value / 100 || 1);
 }
 
 $("#spd").oninput = e => {
