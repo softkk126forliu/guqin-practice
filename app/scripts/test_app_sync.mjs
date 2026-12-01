@@ -119,6 +119,16 @@ function createFollowEngine() {}
   assert.equal(pkg.title, '仙翁操');
   assert.equal(pkg.subtitle, '1 = F 正调 · 开指曲');
   assert.equal(pkg.sheetMeta, '1 = F 正调 · 开指曲');
+
+  // 兼容 guqin_page.py 的 pc-only 单元格（p: [], pcs: [7]）及基于 pcs.length 的数组型 oct_shift
+  const pcOnlyHtml = templateStyleHtml.replace(
+    '[{"r": 0, "ni": 0, "p": ["5"], "pcs": [7], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": 0}]',
+    '[{"r": 0, "ni": 0, "p": [], "pcs": [7], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "d1", "oct_shift": [0]}]'
+  );
+  const pcOnlyPkg = extractScorePackage(pcOnlyHtml, 'pc_only.html');
+  assert.deepEqual(pcOnlyPkg.cells[0].p, []);
+  assert.deepEqual(pcOnlyPkg.cells[0].pcs, [7]);
+  assert.deepEqual(pcOnlyPkg.cells[0].oct_shift, [0]);
 });
 
 test('A6 严格阻断拆分标签 XSS（<svg /onload=alert()>）、外链、网络 API 与非法字段范围', () => {
@@ -175,10 +185,24 @@ function createFollowEngine() {${extraJs}}
       )
     ],
     [
-      'dot 非白名单值',
+      'dot 非白名单值 (<script>)',
       baseHtml(
         okRows,
         '[{"r": 0, "ni": 0, "p": ["1"], "pcs": [0], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "<script>", "oct_shift": null}]'
+      )
+    ],
+    [
+      'dot 引擎不支持的 d2',
+      baseHtml(
+        okRows,
+        '[{"r": 0, "ni": 0, "p": ["1"], "pcs": [0], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "d2", "oct_shift": null}]'
+      )
+    ],
+    [
+      'p 非空但与 pcs 长度不一致',
+      baseHtml(
+        okRows,
+        '[{"r": 0, "ni": 0, "p": ["1", "2"], "pcs": [0], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": null}]'
       )
     ],
     [

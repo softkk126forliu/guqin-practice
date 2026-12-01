@@ -26,7 +26,7 @@ export const OFFLINE_VIOLATION_PATTERNS = [
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 // 严格简谱/音名白名单：仅允许常见音高记号（数字 0-7 或音名 A-G + 升降号/八度点），严禁 HTML/JS 特殊字符
 const PITCH_TOKEN_RE = /^[#♯b♭♮]?(?:[0-7]|[A-Ga-g][0-8]?)[#♯b♭♮˙.]*$/;
-const ALLOWED_DOT_VALUES = new Set(['', 'u1', 'u2', 'd1', 'd2']);
+const ALLOWED_DOT_VALUES = new Set(['', 'u1', 'u2', 'd1']);
 
 /**
  * 检查 HTML 源码是否满足严格离线边界（不含任何外部资源或网络 API）。
@@ -208,18 +208,22 @@ function sanitizeCells(cells, rows) {
 
     if (
       !Array.isArray(cell.pcs) ||
-      cell.pcs.length !== cleanP.length ||
+      cell.pcs.length > 4 ||
       !cell.pcs.every(v => Number.isInteger(v) && v >= 0 && v <= 11)
     ) {
-      throw new Error(`CELLS[${idx}].pcs 必须为与 p 等长的 0~11 整数数组`);
+      throw new Error(`CELLS[${idx}].pcs 必须为 0~4 个 0~11 整数`);
+    }
+    // guqin_page.py 支持仅标 pc 的单元格（p: [], pcs: [7]）；若 p 非空则需与 pcs 等长
+    if (cleanP.length > 0 && cleanP.length !== cell.pcs.length) {
+      throw new Error(`CELLS[${idx}].p 非空时必须与 pcs 等长`);
     }
 
     const dotVal = cell.dot === undefined || cell.dot === null ? '' : cell.dot;
     if (typeof dotVal !== 'string' || !ALLOWED_DOT_VALUES.has(dotVal)) {
-      throw new Error(`CELLS[${idx}].dot 取值不合法（仅允许 ""/u1/u2/d1/d2）`);
+      throw new Error(`CELLS[${idx}].dot 取值不合法（仅允许 ""/u1/u2/d1）`);
     }
 
-    const octShift = sanitizeOctShift(cell.oct_shift, cleanP.length, idx);
+    const octShift = sanitizeOctShift(cell.oct_shift, cell.pcs.length, idx);
 
     perRowCounts[cell.r] += 1;
 
