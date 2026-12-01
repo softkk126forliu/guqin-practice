@@ -606,6 +606,8 @@ function openScore(score) {
   } else {
     pendingImportedScore = {
       title: score.title,
+      subtitle: score.subtitle || '',
+      sheetMeta: score.sheetMeta || score.subtitle || '',
       imgs: score.imgs,
       rows: score.rows,
       cells: score.cells
@@ -661,6 +663,8 @@ fileInput.addEventListener('change', async () => {
     const record = {
       id: `imported:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       title: pkg.title,
+      subtitle: pkg.subtitle,
+      sheetMeta: pkg.sheetMeta,
       fileName: file.name,
       size: file.size,
       importedAt: Date.now(),
@@ -679,7 +683,26 @@ fileInput.addEventListener('change', async () => {
   }
 });
 
-// 供 Android/iOS 原生层在横竖屏旋转后触发领奏镜 Canvas 重绘
+function stopInnerMic() {
+  if (!playerOpen) return;
+  try {
+    const win = playerFrame.contentWindow;
+    if (win && typeof win.stopMic === 'function') {
+      win.stopMic();
+    }
+  } catch (_) {
+    // ignore
+  }
+}
+
+// 切后台或息屏时自动释放麦克风，保护隐私并避免后台占用录音设备
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopInnerMic();
+});
+window.addEventListener('pagehide', stopInnerMic);
+
+// 供 Android/iOS 原生层在切后台或横竖屏旋转时调用
+window.__deepGuqinStopMic = stopInnerMic;
 window.__deepGuqinRelayout = () => {
   if (playerOpen) {
     triggerInnerDrawLens();

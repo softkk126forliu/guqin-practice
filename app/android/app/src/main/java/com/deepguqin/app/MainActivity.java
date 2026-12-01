@@ -41,6 +41,20 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        // 切后台时立即通知跟谱页停止麦克风拾音，保护隐私
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView != null) {
+            webView.evaluateJavascript(
+                "if (typeof window.__deepGuqinStopMic === 'function') { window.__deepGuqinStopMic(); }"
+                    + " else if (typeof stopMic === 'function') { stopMic(); }",
+                null
+            );
+        }
+        super.onPause();
+    }
+
+    @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         // 横竖屏旋转不重建 Activity；延迟触发领奏镜 Canvas 重绘，避免尺寸变化前重绘模糊

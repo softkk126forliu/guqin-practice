@@ -4,6 +4,7 @@
  * 设计原则：
  * 1. 导入本地 .html 琴谱时，绝不直接把不可信 HTML 交给 iframe srcdoc 执行。
  * 2. 仅校验格式白名单并严格 JSON.parse 提取 IMGS / ROWS / CELLS 纯数据，
+ *    并对 p / pcs / dot / oct_shift / ROWS.count 做严格白名单与一致性校验，
  *    交给应用内置可信跟谱引擎（scores/player.html）渲染播放。
  */
 
@@ -23,6 +24,9 @@ export const OFFLINE_VIOLATION_PATTERNS = [
 ];
 
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+// 严格简谱/音名白名单：仅允许常见音高记号（数字 0-7 或音名 A-G + 升降号/八度点），严禁 HTML/JS 特殊字符
+const PITCH_TOKEN_RE = /^[#♯b♭♮]?(?:[0-7]|[A-Ga-g][0-8]?)[#♯b♭♮˙.]*$/;
+const ALLOWED_DOT_VALUES = new Set(['', 'u1', 'u2', 'd1', 'd2']);
 
 /**
  * 检查 HTML 源码是否满足严格离线边界（不含任何外部资源或网络 API）。
@@ -50,7 +54,7 @@ function extractJsonArrayConst(htmlText, constName) {
   if (!m) {
     throw new Error(`缺少必填跟谱数据结构：const ${constName} = [...]`);
   }
-  const start = m.index + m[0].length - 1; // 指向 '['
+  const start = m.index + m[0].length - 1;
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -88,6 +92,14 @@ function extractJsonArrayConst(htmlText, constName) {
 
 function isFiniteNumber(v) {
   return typeof v === 'number' && Number.isFinite(v);
+}
+
+function isBoolFlag(v) {
+  return v === 0 || v === 1 || v === true || v === false;
+}
+
+function isOctShiftInt(v) {
+  return Number.isInteger(v) && v >= -3 && v <= 3;
 }
 
 function sanitizeImageList(imgs) {
@@ -134,11 +146,31 @@ function sanitizeRows(rows, expectedLen) {
   });
 }
 
-function sanitizeCells(cells, rowCount) {
+function sanitizeOctShift(val, pitchLen, idx) {
+  if (val === null || val === undefined) {
+    return null;
+  }
+  if (isOctShiftInt(val)) {
+    return val;
+  }
+  if (Array.isArray(val)) {
+    if (val.length !== pitchLen || !val.every(v => v === null || isOctShiftInt(v))) {
+      throw new Error(`CELLS[${idx}].oct_shift 数组长度或数值越界`);
+    }
+    return val.slice();
+  }
+  throw new Error(`CELLS[${idx}].oct_shift 类型或范围不合法`);
+}
+
+function sanitizeCells(cells, rows) {
+  const rowCount = rows.length;
   if (!Array.isArray(cells) || cells.length === 0 || cells.length > MAX_CELL_COUNT) {
     throw new Error(`CELLS 音位数量不合法（需 1~${MAX_CELL_COUNT}）`);
   }
-  return cells.map((cell, idx) => {
+
+  const perRowCounts = new Array(rowCount).fill(0);
+
+  const sanitized = cells.map((cell, idx) => {
     if (!cell || typeof cell !== 'object' || Array.isArray(cell)) {
       throw new Error(`CELLS[${idx}] 格式错误`);
     }
@@ -157,45 +189,114 @@ function sanitizeCells(cells, rowCount) {
     if (!isFiniteNumber(cell.d) || cell.d <= 0 || cell.d > 32) {
       throw new Error(`CELLS[${idx}].d 时值不合法`);
     }
+    if (!isBoolFlag(cell.rest) || !isBoolFlag(cell.harm)) {
+      throw new Error(`CELLS[${idx}].rest/harm 必须为 0/1 或布尔值`);
+    }
+    if (!Array.isArray(cell.p) || cell.p.length > 4) {
+      throw new Error(`CELLS[${idx}].p 必须为 0~4 个音高标签`);
+    }
+    const cleanP = cell.p.map((rawToken, pIdx) => {
+      if (typeof rawToken !== 'string' && !Number.isInteger(rawToken)) {
+        throw new Error(`CELLS[${idx}].p[${pIdx}] 类型不合法`);
+      }
+      const token = String(rawToken).trim();
+      if (!token || token.length > 8 || !PITCH_TOKEN_RE.test(token)) {
+        throw new Error(`CELLS[${idx}].p[${pIdx}] 包含非法字符（仅允许简谱/音名记号）`);
+      }
+      return token;
+    });
+
     if (
-      !Array.isArray(cell.p) ||
-      !cell.p.every(v => (typeof v === 'string' && v.length <= 16) || isFiniteNumber(v))
+      !Array.isArray(cell.pcs) ||
+      cell.pcs.length !== cleanP.length ||
+      !cell.pcs.every(v => Number.isInteger(v) && v >= 0 && v <= 11)
     ) {
-      throw new Error(`CELLS[${idx}].p 必须为音高标签数组`);
+      throw new Error(`CELLS[${idx}].pcs 必须为与 p 等长的 0~11 整数数组`);
     }
-    if (!Array.isArray(cell.pcs) || !cell.pcs.every(isFiniteNumber)) {
-      throw new Error(`CELLS[${idx}].pcs 必须为数字数组`);
+
+    const dotVal = cell.dot === undefined || cell.dot === null ? '' : cell.dot;
+    if (typeof dotVal !== 'string' || !ALLOWED_DOT_VALUES.has(dotVal)) {
+      throw new Error(`CELLS[${idx}].dot 取值不合法（仅允许 ""/u1/u2/d1/d2）`);
     }
-    const clean = {
+
+    const octShift = sanitizeOctShift(cell.oct_shift, cleanP.length, idx);
+
+    perRowCounts[cell.r] += 1;
+
+    return {
       r: cell.r,
       ni: cell.ni,
-      p: cell.p.map(v => String(v).slice(0, 16)),
+      p: cleanP,
       pcs: cell.pcs.slice(),
       x: cell.x,
       w: cell.w,
       d: cell.d,
       rest: cell.rest ? 1 : 0,
       harm: cell.harm ? 1 : 0,
-      dot: typeof cell.dot === 'string' ? cell.dot.slice(0, 16) : '',
-      oct_shift: cell.oct_shift === null || isFiniteNumber(cell.oct_shift) ? cell.oct_shift : null
+      dot: dotVal,
+      oct_shift: octShift
     };
-    if (typeof cell.jp === 'string') {
-      clean.jp = cell.jp.slice(0, 32);
-    }
-    if (typeof cell.label === 'string') {
-      clean.label = cell.label.slice(0, 64);
-    }
-    return clean;
   });
+
+  const declaredTotal = rows.reduce((sum, r) => sum + r.count, 0);
+  if (declaredTotal !== sanitized.length) {
+    throw new Error(`ROWS[].count 总和 (${declaredTotal}) 与 CELLS 长度 (${sanitized.length}) 不一致`);
+  }
+  for (let r = 0; r < rowCount; r++) {
+    if (rows[r].count !== perRowCounts[r]) {
+      throw new Error(`第 ${r + 1} 排 ROWS[${r}].count (${rows[r].count}) 与实际 CELLS 数 (${perRowCounts[r]}) 不一致`);
+    }
+  }
+
+  return sanitized;
+}
+
+function cleanPlainText(raw, maxLen) {
+  return String(raw || '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function matchTagText(htmlText, regex, maxLen) {
+  const m = htmlText.match(regex);
+  if (!m || !m[1]) return '';
+  return cleanPlainText(m[1], maxLen);
+}
+
+export function extractMetadata(htmlText, fileName = '', rowCount = 0, cellCount = 0) {
+  const titleFromBrandTitle = matchTagText(htmlText, /<h2\b[^>]*class=["'][^"']*\bbrand-title\b[^"']*["'][^>]*>([\s\S]*?)<\/h2>/i, 80);
+  const titleFromSheetHead = matchTagText(htmlText, /<div\b[^>]*class=["'][^"']*\bsheet-head\b[^"']*["'][^>]*>[\s\S]*?<h1[^>]*>([\s\S]*?)<\/h1>/i, 80);
+  const titleFromBrandB = matchTagText(htmlText, /<div\b[^>]*class=["'][^"']*\bbrand\b[^"']*["'][^>]*>[\s\S]*?<b[^>]*>([\s\S]*?)<\/b>/i, 80);
+  const titleFromDocTitle = matchTagText(htmlText, /<title[^>]*>([\s\S]*?)<\/title>/i, 100)
+    .replace(/^古琴跟谱\s*[·・:-]\s*/, '')
+    .replace(/（[^）]*对谱精简版[^）]*）\s*$/, '')
+    .trim()
+    .slice(0, 80);
+  const fallbackTitle = cleanPlainText(fileName.replace(/\.(html|htm)$/i, ''), 80) || '未命名琴谱';
+
+  const title = titleFromBrandTitle || titleFromSheetHead || titleFromBrandB || titleFromDocTitle || fallbackTitle;
+
+  const brandMeta = matchTagText(htmlText, /<span\b[^>]*class=["'][^"']*\bbrand-meta\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i, 120);
+  const brandSpan = matchTagText(htmlText, /<div\b[^>]*class=["'][^"']*\bbrand\b[^"']*["'][^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i, 120);
+  const sheetHeadP = matchTagText(htmlText, /<div\b[^>]*class=["'][^"']*\bsheet-head\b[^"']*["'][^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/i, 160);
+
+  const fallbackMeta = rowCount && cellCount ? `${rowCount} 排 · ${cellCount} 音 · 本地导入离线谱` : '本地导入离线谱';
+  const subtitle = brandMeta || brandSpan || sheetHeadP || fallbackMeta;
+  const sheetMeta = sheetHeadP || brandMeta || brandSpan || fallbackMeta;
+
+  return { title, subtitle, sheetMeta };
 }
 
 export function extractTitle(htmlText, fileName = '') {
-  const m = htmlText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (m && m[1]) {
-    const cleaned = m[1].replace(/\s+/g, ' ').trim().replace(/^古琴跟谱\s*[·・:-]\s*/, '');
-    if (cleaned) return cleaned.slice(0, 80);
-  }
-  return fileName.replace(/\.(html|htm)$/i, '').trim().slice(0, 80) || '未命名琴谱';
+  return extractMetadata(htmlText, fileName).title;
 }
 
 /**
@@ -220,10 +321,13 @@ export function extractScorePackage(htmlText, fileName = '') {
 
   const imgs = sanitizeImageList(rawImgs);
   const rows = sanitizeRows(rawRows, imgs.length);
-  const cells = sanitizeCells(rawCells, rows.length);
+  const cells = sanitizeCells(rawCells, rows);
+  const meta = extractMetadata(htmlText, fileName, rows.length, cells.length);
 
   return {
-    title: extractTitle(htmlText, fileName),
+    title: meta.title,
+    subtitle: meta.subtitle,
+    sheetMeta: meta.sheetMeta,
     rowCount: rows.length,
     cellCount: cells.length,
     imgs,

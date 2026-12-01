@@ -7,7 +7,8 @@
   "scripts": {
     "sync:web": "node scripts/sync-web.mjs",
     "sync:web:check": "node scripts/sync-web.mjs --check",
-    "test": "node scripts/test_app_sync.mjs",
+    "test": "npm run sync:web && node scripts/test_app_sync.mjs",
+    "test:only": "node scripts/test_app_sync.mjs",
     "env:check": "node scripts/check-mobile-env.mjs",
     "start": "npm run sync:web && npx serve www -l 5173",
     "cap:sync": "npm run sync:web && npx cap sync",
