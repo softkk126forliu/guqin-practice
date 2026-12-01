@@ -372,6 +372,12 @@ class UploadHandler(BaseHTTPRequestHandler):
 
         acquired = False
         try:
+            # 在读取请求体、拆包及下载 Google Drive 之前即抢占并发许可，防止并发大请求打爆内存
+            acquired = self.cfg.semaphore.acquire(timeout=0.5)
+            if not acquired:
+                self.send_json({"ok": False, "error": "当前正在处理其他琴谱，请稍候重试"}, status=429)
+                return
+
             body = self._read_body_bounded()
             if body is None:
                 self.send_json(
@@ -405,11 +411,6 @@ class UploadHandler(BaseHTTPRequestHandler):
 
             spec_bytes = files["spec"][1] if ("spec" in files and files["spec"][1]) else None
             gemini_model = (fields.get("gemini_model") or "").strip() or self.cfg.gemini_model
-
-            acquired = self.cfg.semaphore.acquire(timeout=0.5)
-            if not acquired:
-                self.send_json({"ok": False, "error": "当前正在处理其他琴谱，请稍候重试"}, status=429)
-                return
 
             res = pl.process_upload_to_html(
                 file_bytes=file_bytes,

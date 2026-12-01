@@ -44,6 +44,8 @@ MAX_ROW_W = 3600
 DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
 MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,64}$")
 SAFE_EXT_RE = re.compile(r"^\.[a-zA-Z0-9]{1,8}$")
+NOTE_TOKEN_RE = re.compile(r"^[#♯b♭]?[1-7]$")
+VALID_DOTS = {"", "u1", "u2", "d1"}
 WIN_RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -417,12 +419,26 @@ def _safe_script_json(obj):
     )
 
 
+def _sanitize_cells_for_html(cells):
+    """纵深防御：转义 CELLS 中所有字符串字段（p / dot），防止模板 HUD 的 innerHTML 触发 XSS。"""
+    safe = []
+    for c in cells:
+        sc = dict(c)
+        if isinstance(sc.get("p"), list):
+            sc["p"] = [html_mod.escape(str(tok), quote=True) for tok in sc["p"]]
+        if "dot" in sc and sc["dot"] is not None:
+            sc["dot"] = html_mod.escape(str(sc["dot"]), quote=True)
+        safe.append(sc)
+    return safe
+
+
 def render_html_from_template(template_kind, title, subtitle, tonic, ims, rows_meta, cells):
     """按仓库模板注入数据，生成独立单文件 HTML，并校验每个模板锚点均成功替换。"""
     nm = gp.note_names_for_tonic(tonic)
+    safe_cells = _sanitize_cells_for_html(cells)
     imgs_json = _safe_script_json([gp.b64_lossless_png(im) for im in ims])
     rows_json = _safe_script_json(rows_meta)
-    cells_json = _safe_script_json(cells)
+    cells_json = _safe_script_json(safe_cells)
     nm_json = _safe_script_json(nm)
 
     esc_title = html_mod.escape(title)
@@ -639,16 +655,96 @@ def sanitize_user_spec(spec):
         notes = r.get("notes")
         if not isinstance(notes, list) or not notes:
             raise ValueError(f"spec.json 第 {idx + 1} 排缺少有效的 notes 数组")
+        clean_notes = []
         for ni, n in enumerate(notes):
+            loc = f"spec.json 第 {idx + 1} 排第 {ni + 1} 音"
             if not isinstance(n, dict) or "x" not in n or "d" not in n:
-                raise ValueError(f"spec.json 第 {idx + 1} 排第 {ni + 1} 音缺少 x 或 d 字段")
+                raise ValueError(f"{loc}缺少 x 或 d 字段")
             try:
-                float(n["x"])
+                x_val = float(n["x"])
                 d_val = float(n["d"])
             except (TypeError, ValueError) as exc:
-                raise ValueError(f"spec.json 第 {idx + 1} 排第 {ni + 1} 音的 x/d 必须为数字") from exc
-            if d_val <= 0:
-                raise ValueError(f"spec.json 第 {idx + 1} 排第 {ni + 1} 音的时值 d 必须大于 0")
+                raise ValueError(f"{loc}的 x/d 必须为数字") from exc
+            if not (0.0 <= x_val < 100.0):
+                raise ValueError(f"{loc}的 x 必须在 [0, 100) 区间内")
+            if not (0.0 < d_val <= 32.0):
+                raise ValueError(f"{loc}的时值 d 必须在 (0, 32] 区间内")
+
+            cn = {"x": x_val, "d": d_val}
+            if "w" in n and n["w"] is not None:
+                try:
+                    w_val = float(n["w"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{loc}的 w 必须为数字") from exc
+                if not (0.0 < w_val <= 100.0):
+                    raise ValueError(f"{loc}的 w 必须在 (0, 100] 区间内")
+                cn["w"] = w_val
+
+            if "pc" in n and n["pc"] is not None:
+                pc = n["pc"]
+                if (
+                    not isinstance(pc, list)
+                    or not (1 <= len(pc) <= 2)
+                    or any(isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 11) for v in pc)
+                ):
+                    raise ValueError(f"{loc}的 pc 必须为 1~2 个 0~11 的整数")
+                cn["pc"] = list(pc)
+
+            is_rest = bool(n.get("rest", False))
+            if is_rest:
+                cn["rest"] = True
+            else:
+                raw_p = n.get("p")
+                if raw_p is None or raw_p == "" or raw_p == []:
+                    if "pc" not in cn:
+                        raise ValueError(f"{loc}缺少简谱 p（或有效 pc / rest 标记）")
+                    cn["p"] = []
+                else:
+                    if isinstance(raw_p, str):
+                        s_p = raw_p.strip()
+                        if s_p in ("0", "-"):
+                            cn["rest"] = True
+                            tokens = None
+                        else:
+                            tokens = [t.strip() for t in s_p.split("/") if t.strip()]
+                    elif isinstance(raw_p, list):
+                        tokens = [str(t).strip() for t in raw_p if str(t).strip()]
+                        if tokens == ["0"]:
+                            cn["rest"] = True
+                            tokens = None
+                    else:
+                        raise ValueError(f"{loc}的简谱 p 格式无效")
+
+                    if tokens is not None:
+                        if not (1 <= len(tokens) <= 2) or any(not NOTE_TOKEN_RE.match(t) for t in tokens):
+                            raise ValueError(
+                                f"{loc}的简谱 p 非法（仅允许最多 2 个匹配 [#♯b♭]?[1-7] 的音符，或休止符 0）"
+                            )
+                        cn["p"] = tokens
+
+            if not cn.get("rest"):
+                if "harm" in n:
+                    cn["harm"] = bool(n["harm"])
+                if "dot" in n and n["dot"] is not None:
+                    dot_s = str(n["dot"]).strip()
+                    if dot_s not in VALID_DOTS:
+                        raise ValueError(f"{loc}的八度点 dot 仅支持 u1/u2/d1 或空字符串")
+                    if dot_s:
+                        cn["dot"] = dot_s
+                if "oct_shift" in n and n["oct_shift"] is not None:
+                    os_val = n["oct_shift"]
+                    if isinstance(os_val, list):
+                        if not (1 <= len(os_val) <= 2) or any(
+                            isinstance(v, bool) or not isinstance(v, int) or not (-2 <= v <= 2) for v in os_val
+                        ):
+                            raise ValueError(f"{loc}的 oct_shift 列表项必须为 -2~2 的整数")
+                        cn["oct_shift"] = list(os_val)
+                    elif not isinstance(os_val, bool) and isinstance(os_val, int) and (-2 <= os_val <= 2):
+                        cn["oct_shift"] = os_val
+                    else:
+                        raise ValueError(f"{loc}的 oct_shift 必须为 -2~2 的整数或列表")
+            clean_notes.append(cn)
+        r["notes"] = clean_notes
         cleaned_rows.append(r)
 
     cleaned["rows"] = cleaned_rows

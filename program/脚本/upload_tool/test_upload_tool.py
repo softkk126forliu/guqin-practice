@@ -210,6 +210,39 @@ class TestSpecSecurityAndLogic(unittest.TestCase):
         with self.assertRaises(ValueError):
             pl.sanitize_user_spec(bad_box)
 
+    def test_rejects_xss_in_notes_p_and_normalizes_valid_p(self):
+        # 恶意 HTML 标签混入 p 必须被拦截
+        for bad_p in (
+            ["<img src=x onerror=alert(1)>"],
+            "1/<svg onload=alert(1)>",
+            ["1", "2", "3"],
+            ["8"],
+            ["0", "1"],
+        ):
+            s = self._valid_spec()
+            s["rows"][0]["notes"][0]["p"] = bad_p
+            with self.assertRaises(ValueError, msg=f"应拒绝非法 p={bad_p!r}"):
+                pl.sanitize_user_spec(s)
+
+        # 非法 dot 也应拦截
+        s_dot = self._valid_spec()
+        s_dot["rows"][0]["notes"][0]["dot"] = "<script>1</script>"
+        with self.assertRaises(ValueError):
+            pl.sanitize_user_spec(s_dot)
+
+        # 合法单音、双音撮与显式休止符应规范化通过
+        s_ok = self._valid_spec()
+        s_ok["rows"][0]["notes"] = [
+            {"x": 10, "d": 1, "p": "6/3", "harm": True, "dot": "u1"},
+            {"x": 20, "d": 0.5, "p": ["#4", "b7"]},
+            {"x": 30, "d": 0.5, "p": "0"},
+        ]
+        cleaned = pl.sanitize_user_spec(s_ok)
+        self.assertEqual(cleaned["rows"][0]["notes"][0]["p"], ["6", "3"])
+        self.assertEqual(cleaned["rows"][0]["notes"][1]["p"], ["#4", "b7"])
+        self.assertTrue(cleaned["rows"][0]["notes"][2]["rest"])
+        self.assertNotIn("p", cleaned["rows"][0]["notes"][2])
+
     def test_spec_branch_title_and_tonic_validation(self):
         buf = io.BytesIO()
         Image.new("RGB", (400, 300), (255, 255, 255)).save(buf, format="PNG")
@@ -267,7 +300,8 @@ class TestXSSAndServerGuards(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", out)
         self.assertIn("&lt;b&gt;sub&lt;/b&gt;", out)
         self.assertNotIn("</script><img src=x>", out)
-        self.assertIn(r"<\/script><img src=x>", out)
+        self.assertIn("&lt;/script&gt;&lt;img src=x&gt;", out)
+        self.assertEqual(pl._safe_script_json("</script><!--"), r'"<\/script><\!--"')
 
     def test_safe_gen_path_only_allows_html(self):
         with tempfile.TemporaryDirectory() as td:
@@ -301,6 +335,38 @@ class TestXSSAndServerGuards(unittest.TestCase):
         doc.close()
         with self.assertRaises(ValueError):
             pl.render_pdf_pages(pdf_bytes, page_spec="all", max_pages=3)
+
+    def test_render_html_defense_in_depth_escapes_cell_p(self):
+        im = Image.new("L", (200, 40), 255)
+        rows = [{"w": 200, "h": 40, "bpm": 60, "count": 1}]
+        cells = [{
+            "r": 0, "ni": 0, "p": ["<img src=x onerror=alert(1)>"], "pcs": [0],
+            "x": 10, "w": 4, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": None,
+        }]
+        for tpl in ("neon", "agron"):
+            out = pl.render_html_from_template(tpl, "测试", "副标题", "C", [im], rows, cells)
+            self.assertNotIn("<img src=x onerror=alert(1)>", out)
+            self.assertIn("&lt;img src=x onerror=alert(1)&gt;", out)
+
+    def test_semaphore_acquired_before_reading_body(self):
+        cfg = srv.AppConfig(max_workers=1)
+        # 预先占满唯一并发槽位
+        self.assertTrue(cfg.semaphore.acquire(blocking=False))
+        try:
+            handler = srv.UploadHandler.__new__(srv.UploadHandler)
+            handler.path = "/api/generate"
+            handler.server = SimpleNamespace(app_config=cfg, is_https=False)
+            sent = []
+            handler.send_json = lambda obj, status=200: sent.append((status, obj))
+            read_called = []
+            handler._read_body_bounded = lambda: read_called.append(True)
+
+            handler.do_POST()
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0][0], 429)
+            self.assertEqual(read_called, [], "满载返回 429 前不应读取请求体")
+        finally:
+            cfg.semaphore.release()
 
 
 if __name__ == "__main__":
