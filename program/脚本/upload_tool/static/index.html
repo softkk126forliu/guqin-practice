@@ -440,8 +440,14 @@ function isSecureForKey() {
 }
 
 async function loadInfo() {
-  const r = await fetch("/api/info");
-  serverInfo = await r.json();
+  try {
+    const r = await fetch("/api/info");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    serverInfo = await r.json();
+  } catch (err) {
+    $("#footerLeft").textContent = "无法连接本地服务，请刷新重试";
+    return;
+  }
   if (!serverInfo.has_sample) $("#sampleBtn").style.display = "none";
   if (serverInfo.default_gemini_model) {
     $("#geminiModelInput").placeholder = serverInfo.default_gemini_model;
@@ -539,9 +545,15 @@ async function submitGeneration(useSample = false) {
   const sbtn = $("#sampleBtn");
   const fd = new FormData($("#uploadForm"));
   if (useSample) {
+    fd.delete("score");
+    fd.delete("spec");
+    fd.delete("gdrive_url");
+    fd.delete("highlighter");
     fd.set("use_sample", "1");
-    if (!$("#titleInput").value.trim()) fd.set("title", "春风（第一页）");
+    fd.set("title", "春风（第一页）");
     fd.set("tonic", "bB");
+    fd.set("pages", "1");
+    fd.set("rotate", "0");
   } else {
     const hasFile = fileInput.files && fileInput.files.length > 0;
     const hasUrl = urlInput.value.trim().length > 0;
@@ -558,7 +570,13 @@ async function submitGeneration(useSample = false) {
 
   try {
     const resp = await fetch("/api/generate", { method: "POST", body: fd });
-    const data = await resp.json();
+    const rawText = await resp.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(resp.status >= 500 ? "服务处理失败，请查看服务端日志" : `请求失败 (${resp.status})`);
+    }
     if (!resp.ok || !data.ok) throw new Error(data.error || "生成失败");
 
     st.className = "status ok";
@@ -569,7 +587,9 @@ async function submitGeneration(useSample = false) {
     $("#openBtn").href = data.view_url;
     $("#dlBtn").href = data.download_url;
 
-    const targetBase = serverInfo.https_url || serverInfo.http_url || "";
+    const targetBase = serverInfo.lan_enabled
+      ? (serverInfo.https_url || serverInfo.http_url || location.origin)
+      : location.origin;
     const fullUrl = targetBase + data.view_url;
     const label = serverInfo.lan_enabled ? "手机打开" : "访问链接";
     $("#phoneLinks").innerHTML = `${label}：<a href="${escapeHtml(fullUrl)}" target="_blank">${escapeHtml(fullUrl)}</a>`;

@@ -2,9 +2,11 @@
 # -*- coding: utf-8 -*-
 """upload_tool 单元测试：覆盖纯函数、安全边界、模板锚点校验与 Gemini Schema 校验。"""
 import io
+import json
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -41,6 +43,10 @@ class TestSanitizeFilename(unittest.TestCase):
         self.assertEqual(pl.sanitize_filename("CON.pdf"), "_CON.pdf")
         self.assertEqual(pl.sanitize_filename("nul"), "_nul")
         self.assertEqual(pl.sanitize_filename("com1.html"), "_com1.html")
+        # 多扩展名场景：首个 '.' 之前为保留名也必须拦截
+        self.assertEqual(pl.sanitize_filename("CON.spec.json"), "_CON.spec.json")
+        self.assertEqual(pl.sanitize_filename("NUL.a.pdf"), "_NUL.a.pdf")
+        self.assertEqual(pl.sanitize_filename("prn.tar.gz"), "_prn.tar.gz")
 
     def test_empty_punctuation_and_control_chars(self):
         self.assertEqual(pl.sanitize_filename(""), "score")
@@ -164,9 +170,137 @@ class TestTemplateAnchorsAndDefaults(unittest.TestCase):
         self.assertEqual(args.host, "")
         self.assertEqual(args.max_mb, 30)
         self.assertEqual(args.max_workers, 2)
+        self.assertTrue(srv.UploadHTTPServer.daemon_threads)
         self.assertTrue(srv.is_loopback_address("127.0.0.1"))
         self.assertTrue(srv.is_loopback_address("::1"))
         self.assertFalse(srv.is_loopback_address("192.168.3.34"))
+
+
+class TestSpecSecurityAndLogic(unittest.TestCase):
+    def _valid_spec(self):
+        return {
+            "title": "曲谱内标题",
+            "tonic": "bB",
+            "rows": [{
+                "photo": "../../secret.png",
+                "box": [0.05, 0.1, 0.95, 0.4],
+                "bpm": 60,
+                "notes": [{"x": 10.0, "w": 4.0, "d": 1, "p": ["1"]}],
+            }],
+        }
+
+    def test_rejects_row_image_and_strips_row_photo(self):
+        bad = self._valid_spec()
+        bad["rows"][0]["image"] = "C:/Windows/win.ini"
+        with self.assertRaises(ValueError):
+            pl.sanitize_user_spec(bad)
+
+        ok = pl.sanitize_user_spec(self._valid_spec())
+        self.assertNotIn("photo", ok["rows"][0])
+        self.assertNotIn("image", ok["rows"][0])
+
+    def test_rejects_oversized_row_w_and_bad_box(self):
+        bad_w = self._valid_spec()
+        bad_w["row_w"] = 999999
+        with self.assertRaises(ValueError):
+            pl.sanitize_user_spec(bad_w)
+
+        bad_box = self._valid_spec()
+        bad_box["rows"][0]["box"] = [0.8, 0.1, 0.2, 0.5]
+        with self.assertRaises(ValueError):
+            pl.sanitize_user_spec(bad_box)
+
+    def test_spec_branch_title_and_tonic_validation(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (400, 300), (255, 255, 255)).save(buf, format="PNG")
+        img_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            up_dir = os.path.join(td, "up")
+            gen_dir = os.path.join(td, "gen")
+            spec_bytes = json.dumps(self._valid_spec()).encode("utf-8")
+            res = pl.process_upload_to_html(
+                file_bytes=img_bytes,
+                filename="upload.png",
+                upload_dir=up_dir,
+                gen_dir=gen_dir,
+                title="",
+                tonic="C",
+                template_kind="agron",
+                spec_bytes=spec_bytes,
+            )
+            # 表单留空时应采用 spec.json 中的 title 与 tonic（而不是死代码回退 stem）
+            self.assertEqual(res["title"], "曲谱内标题")
+            self.assertIn("1 = bB", res["subtitle"])
+
+            # spec.json 中非法调号应抛出 ValueError（HTTP 400）而非 KeyError（HTTP 500）
+            bad_tonic_spec = self._valid_spec()
+            bad_tonic_spec["tonic"] = "Z_INVALID"
+            with self.assertRaises(ValueError):
+                pl.process_upload_to_html(
+                    file_bytes=img_bytes,
+                    filename="upload.png",
+                    upload_dir=up_dir,
+                    gen_dir=gen_dir,
+                    spec_bytes=json.dumps(bad_tonic_spec).encode("utf-8"),
+                )
+
+
+class TestXSSAndServerGuards(unittest.TestCase):
+    def test_agron_xss_and_script_json_escape(self):
+        im = Image.new("L", (200, 40), 255)
+        rows = [{"w": 200, "h": 40, "bpm": 60, "count": 1}]
+        cells = [{
+            "r": 0, "ni": 0, "p": ["1"], "pcs": [0], "x": 10, "w": 4, "d": 1,
+            "rest": 0, "harm": 0, "dot": "</script><img src=x>", "oct_shift": None,
+        }]
+        out = pl.render_html_from_template(
+            "agron",
+            "<script>alert(1)</script>",
+            "<b>sub</b>",
+            "C",
+            [im],
+            rows,
+            cells,
+        )
+        self.assertNotIn("<script>alert(1)</script>", out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", out)
+        self.assertIn("&lt;b&gt;sub&lt;/b&gt;", out)
+        self.assertNotIn("</script><img src=x>", out)
+        self.assertIn(r"<\/script><img src=x>", out)
+
+    def test_safe_gen_path_only_allows_html(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = srv.AppConfig(data_dir=td)
+            os.makedirs(cfg.gen_dir, exist_ok=True)
+            handler = srv.UploadHandler.__new__(srv.UploadHandler)
+            handler.server = SimpleNamespace(app_config=cfg)
+
+            self.assertEqual(handler._safe_gen_path("test.spec.json"), (None, None))
+            self.assertEqual(handler._safe_gen_path("notes.txt"), (None, None))
+            fname, target = handler._safe_gen_path("ok.html")
+            self.assertEqual(fname, "ok.html")
+            self.assertTrue(target.endswith("ok.html"))
+
+    def test_read_body_bounded_rejects_truncated_stream(self):
+        handler = srv.UploadHandler.__new__(srv.UploadHandler)
+        handler.server = SimpleNamespace(app_config=srv.AppConfig(max_upload_bytes=1024))
+        handler.headers = {"Content-Length": "100"}
+        handler.rfile = io.BytesIO(b"short")
+        with self.assertRaises(ValueError):
+            handler._read_body_bounded()
+
+    def test_pdf_max_pages_limit(self):
+        if not pl.HAS_FITZ:
+            self.skipTest("PyMuPDF not installed")
+        import fitz
+        doc = fitz.open()
+        for _ in range(5):
+            doc.new_page()
+        pdf_bytes = doc.tobytes()
+        doc.close()
+        with self.assertRaises(ValueError):
+            pl.render_pdf_pages(pdf_bytes, page_spec="all", max_pages=3)
 
 
 if __name__ == "__main__":

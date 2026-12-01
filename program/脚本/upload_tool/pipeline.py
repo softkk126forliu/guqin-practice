@@ -37,6 +37,10 @@ NEON_TEMPLATE_PATH = os.path.join(PROGRAM_DIR, "模板", "页面变体-Gemini-4-
 AGRON_TEMPLATE_PATH = os.path.join(PROGRAM_DIR, ".agents", "skills", "guqin-score-page", "templates", "page.template.html")
 
 DEFAULT_MAX_UPLOAD_BYTES = 30 * 1024 * 1024  # 默认上限 30 MB
+MAX_PDF_PAGES = 12  # 单次最多渲染 PDF 页数，防止高页数 OOM/CPU 耗尽
+MAX_SPEC_ROWS = 60  # 上传 spec.json 最多允许排数
+MIN_ROW_W = 400
+MAX_ROW_W = 3600
 DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
 MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,64}$")
 SAFE_EXT_RE = re.compile(r"^\.[a-zA-Z0-9]{1,8}$")
@@ -82,8 +86,8 @@ def sanitize_filename(name, max_stem_len=80, default_stem="score"):
         ext = ""
 
     stem = stem.strip(" ._") or default_stem
-    # 避免 Windows 设备保留名（不区分大小写）
-    if stem.upper() in WIN_RESERVED_NAMES:
+    # Windows 对首个 '.' 之前为保留设备名的文件一律视为保留名（含多扩展名如 CON.spec.json）
+    if stem.split(".", 1)[0].upper() in WIN_RESERVED_NAMES:
         stem = "_" + stem
     if len(stem) > max_stem_len:
         stem = stem[:max_stem_len].rstrip(" ._") or default_stem
@@ -117,7 +121,7 @@ def parse_page_spec(spec_str, total_pages):
     return pages or [0]
 
 
-def render_pdf_pages(pdf_bytes, page_spec="1", target_w=2400):
+def render_pdf_pages(pdf_bytes, page_spec="1", target_w=2400, max_pages=MAX_PDF_PAGES):
     if not HAS_FITZ:
         raise ValueError(
             "当前环境未安装 PyMuPDF，暂不支持解析 PDF。"
@@ -132,6 +136,11 @@ def render_pdf_pages(pdf_bytes, page_spec="1", target_w=2400):
         if total == 0:
             raise ValueError("PDF 文件不包含任何页面")
         indices = parse_page_spec(page_spec, total)
+        if len(indices) > max_pages:
+            raise ValueError(
+                f"单次最多处理 {max_pages} 页 PDF（当前选择了 {len(indices)} 页），"
+                f"请在「选项 → PDF 页码」中分页生成（例如 1-{max_pages}）"
+            )
         images = []
         for pi in indices:
             page = doc[pi]
@@ -399,13 +408,25 @@ def _sub_required(pattern, repl_fn, text, anchor_name, flags=0):
     return new_text
 
 
+def _safe_script_json(obj):
+    """序列化注入 <script> 标签的 JSON，转义 </ 与 <!-- 防止提前闭合脚本块导致 XSS。"""
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+    )
+
+
 def render_html_from_template(template_kind, title, subtitle, tonic, ims, rows_meta, cells):
     """按仓库模板注入数据，生成独立单文件 HTML，并校验每个模板锚点均成功替换。"""
     nm = gp.note_names_for_tonic(tonic)
-    imgs_json = json.dumps([gp.b64_lossless_png(im) for im in ims])
-    rows_json = json.dumps(rows_meta, ensure_ascii=False)
-    cells_json = json.dumps(cells, ensure_ascii=False)
-    nm_json = json.dumps(nm, ensure_ascii=False)
+    imgs_json = _safe_script_json([gp.b64_lossless_png(im) for im in ims])
+    rows_json = _safe_script_json(rows_meta)
+    cells_json = _safe_script_json(cells)
+    nm_json = _safe_script_json(nm)
+
+    esc_title = html_mod.escape(title)
+    esc_sub = html_mod.escape(subtitle)
 
     if template_kind == "agron":
         if not os.path.isfile(AGRON_TEMPLATE_PATH):
@@ -413,8 +434,8 @@ def render_html_from_template(template_kind, title, subtitle, tonic, ims, rows_m
         with open(AGRON_TEMPLATE_PATH, encoding="utf-8") as f:
             tpl = f.read()
         rep = {
-            "@@TITLE@@": title,
-            "@@SUBTITLE@@": subtitle,
+            "@@TITLE@@": esc_title,
+            "@@SUBTITLE@@": esc_sub,
             "@@IMGS@@": imgs_json,
             "@@ROWS@@": rows_json,
             "@@CELLS@@": cells_json,
@@ -432,8 +453,6 @@ def render_html_from_template(template_kind, title, subtitle, tonic, ims, rows_m
     with open(NEON_TEMPLATE_PATH, encoding="utf-8") as f:
         tpl = f.read()
 
-    esc_title = html_mod.escape(title)
-    esc_sub = html_mod.escape(subtitle)
     short_meta = f"1 = {tonic} · {len(ims)} 排 · {len(cells)} 音"
 
     tpl = _sub_required(r"<title>.*?</title>", lambda _: f"<title>古琴跟谱 · {esc_title}（对谱精简版）</title>", tpl, "<title>", flags=re.S)
@@ -575,6 +594,67 @@ def download_from_gdrive(url, max_bytes=DEFAULT_MAX_UPLOAD_BYTES):
     return sanitize_filename(fname), data
 
 
+def sanitize_user_spec(spec):
+    """校验并清洗客户端上传的 spec.json，防止任意文件读取（image/photo 路径穿越）与超大 row_w OOM。"""
+    if not isinstance(spec, dict) or not isinstance(spec.get("rows"), list) or not spec["rows"]:
+        raise ValueError("spec.json 缺少有效的 rows 数组")
+    if len(spec["rows"]) > MAX_SPEC_ROWS:
+        raise ValueError(f"spec.json 排数超过上限（最多 {MAX_SPEC_ROWS} 排）")
+
+    cleaned = dict(spec)
+    # 校验并限制 row_w，防止恶意超大整数导致 OOM
+    if "row_w" in cleaned and cleaned["row_w"] is not None:
+        raw_w = cleaned["row_w"]
+        if isinstance(raw_w, bool) or not isinstance(raw_w, (int, float)):
+            raise ValueError("spec.json 的 row_w 必须为整数")
+        row_w = int(raw_w)
+        if not (MIN_ROW_W <= row_w <= MAX_ROW_W):
+            raise ValueError(f"spec.json 的 row_w 超出允许范围（{MIN_ROW_W}~{MAX_ROW_W}）")
+        cleaned["row_w"] = row_w
+    else:
+        cleaned["row_w"] = gp.ROW_W
+
+    cleaned_rows = []
+    for idx, row in enumerate(spec["rows"]):
+        if not isinstance(row, dict):
+            raise ValueError(f"spec.json 第 {idx + 1} 排格式无效")
+        if row.get("image"):
+            raise ValueError("安全限制：上传的 spec.json 不允许包含行级 image 外部文件路径")
+        r = dict(row)
+        # 剥离行级 photo，强制全部排均从本次上传的琴谱文件裁切，杜绝路径穿越读盘
+        r.pop("photo", None)
+        r.pop("image", None)
+
+        box = r.get("box")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            raise ValueError(f"spec.json 第 {idx + 1} 排缺少合法的 box 四元组")
+        try:
+            x0, y0, x1, y1 = [float(v) for v in box]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"spec.json 第 {idx + 1} 排 box 必须为数字") from exc
+        if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+            raise ValueError(f"spec.json 第 {idx + 1} 排 box 坐标必须在 [0, 1] 区间内且满足 x0<x1, y0<y1")
+        r["box"] = [x0, y0, x1, y1]
+
+        notes = r.get("notes")
+        if not isinstance(notes, list) or not notes:
+            raise ValueError(f"spec.json 第 {idx + 1} 排缺少有效的 notes 数组")
+        for ni, n in enumerate(notes):
+            if not isinstance(n, dict) or "x" not in n or "d" not in n:
+                raise ValueError(f"spec.json 第 {idx + 1} 排第 {ni + 1} 音缺少 x 或 d 字段")
+            try:
+                float(n["x"])
+                d_val = float(n["d"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"spec.json 第 {idx + 1} 排第 {ni + 1} 音的 x/d 必须为数字") from exc
+            if d_val <= 0:
+                raise ValueError(f"spec.json 第 {idx + 1} 排第 {ni + 1} 音的时值 d 必须大于 0")
+        cleaned_rows.append(r)
+
+    cleaned["rows"] = cleaned_rows
+    return cleaned
+
+
 def process_upload_to_html(
     file_bytes,
     filename,
@@ -599,7 +679,8 @@ def process_upload_to_html(
 
     safe_name = sanitize_filename(filename)
     stem = os.path.splitext(safe_name)[0] or "score"
-    title = (title or "").strip()[:80] or stem
+    user_title = (title or "").strip()[:80]
+    user_subtitle = (subtitle or "").strip()
     tonic = (tonic or "C").strip() or "C"
     try:
         gp.tonic_pc(tonic)
@@ -633,11 +714,10 @@ def process_upload_to_html(
 
     if spec_bytes:
         try:
-            spec = json.loads(spec_bytes.decode("utf-8"))
+            raw_spec = json.loads(spec_bytes.decode("utf-8"))
         except Exception as exc:
             raise ValueError("spec.json 格式无效，请检查 UTF-8 JSON 语法") from exc
-        if not isinstance(spec, dict) or not isinstance(spec.get("rows"), list) or not spec["rows"]:
-            raise ValueError("spec.json 缺少有效的 rows 数组")
+        spec = sanitize_user_spec(raw_spec)
         spec["_dir"] = job_dir
         if is_pdf:
             total_pdf_pages, rendered = render_pdf_pages(file_bytes, pages_str)
@@ -646,11 +726,30 @@ def process_upload_to_html(
             spec["photo"] = "page_1.png"
         else:
             spec["photo"] = os.path.basename(raw_path)
-        title = (title or spec.get("title") or stem)[:80]
-        subtitle = (subtitle or "").strip() or spec.get("subtitle") or f"1 = {tonic} · 2800px 无损超清谱"
-        tonic = spec.get("tonic", tonic)
-        ims = gp.row_images(spec)
-        rows_meta, cells = gp.build_cells_and_rows(spec, ims)
+
+        spec_tonic = str(spec.get("tonic") or tonic).strip() or tonic
+        try:
+            gp.tonic_pc(spec_tonic)
+        except Exception as exc:
+            raise ValueError(f"spec.json 中的调号无效：{spec_tonic}") from exc
+        tonic = spec_tonic
+        spec["tonic"] = tonic
+
+        final_title = (user_title or str(spec.get("title") or "").strip() or stem)[:80]
+        final_subtitle = (
+            user_subtitle
+            or str(spec.get("subtitle") or "").strip()
+            or f"1 = {tonic} · 2800px 无损超清谱"
+        )
+        spec["title"] = final_title
+        spec["subtitle"] = final_subtitle
+        try:
+            ims = gp.row_images(spec)
+            rows_meta, cells = gp.build_cells_and_rows(spec, ims)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("spec.json 参数无法构建谱面，请检查音符简谱与裁切框格式") from exc
         preview_b64 = ""
     else:
         if is_pdf:
@@ -683,24 +782,24 @@ def process_upload_to_html(
                 ims.append(clean)
                 spec_rows.append({"box": box, "bpm": bpm, "notes": notes})
 
+        final_title = user_title or stem
+        final_subtitle = user_subtitle or (
+            f"1 = {tonic} · 共 {len(ims)} 排（PDF 第 {pages_str} 页 / 共 {total_pdf_pages} 页）· 2800px 无损超清谱"
+            if is_pdf
+            else f"1 = {tonic} · 共 {len(ims)} 排 · 2800px 无损超清谱"
+        )
         spec = {
-            "title": title,
-            "subtitle": (subtitle or "").strip()
-            or (
-                f"1 = {tonic} · 共 {len(ims)} 排（PDF 第 {pages_str} 页 / 共 {total_pdf_pages} 页）· 2800px 无损超清谱"
-                if is_pdf
-                else f"1 = {tonic} · 共 {len(ims)} 排 · 2800px 无损超清谱"
-            ),
+            "title": final_title,
+            "subtitle": final_subtitle,
             "tonic": tonic,
             "rows": spec_rows,
         }
-        subtitle = spec["subtitle"]
         rows_meta, cells = gp.build_cells_and_rows(spec, ims)
         preview_b64 = make_rows_preview(preview_items)
 
-    html_content = render_html_from_template(template_kind, title, subtitle, tonic, ims, rows_meta, cells)
+    html_content = render_html_from_template(template_kind, final_title, final_subtitle, tonic, ims, rows_meta, cells)
 
-    out_name = sanitize_filename(f"古琴跟谱 · {title}_{job_id[-6:]}.html")
+    out_name = sanitize_filename(f"古琴跟谱 · {final_title}_{job_id[-6:]}.html")
     out_path = os.path.join(gen_dir, out_name)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html_content)
@@ -714,8 +813,8 @@ def process_upload_to_html(
     return {
         "ok": True,
         "filename": out_name,
-        "title": title,
-        "subtitle": subtitle,
+        "title": final_title,
+        "subtitle": final_subtitle,
         "rows": len(ims),
         "notes": len(cells),
         "size_kb": round(os.path.getsize(out_path) / 1024, 1),

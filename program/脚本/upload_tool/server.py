@@ -65,13 +65,10 @@ def ensure_self_signed_cert(cert_dir, bind_ips):
     meta_path = os.path.join(cert_dir, "cert_san.txt")
     san_sig = ",".join(sorted(set(bind_ips)))
 
-    if (
-        os.path.isfile(cert_path)
-        and os.path.isfile(key_path)
-        and os.path.isfile(meta_path)
-        and open(meta_path, encoding="utf-8").read().strip() == san_sig
-    ):
-        return cert_path, key_path
+    if os.path.isfile(cert_path) and os.path.isfile(key_path) and os.path.isfile(meta_path):
+        with open(meta_path, encoding="utf-8") as f:
+            if f.read().strip() == san_sig:
+                return cert_path, key_path
 
     try:
         from cryptography import x509
@@ -258,6 +255,8 @@ class AppConfig:
 
 
 class UploadHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
     def __init__(self, server_address, handler_cls, app_config, is_https=False):
         self.app_config = app_config
         self.is_https = is_https
@@ -292,9 +291,11 @@ class UploadHandler(BaseHTTPRequestHandler):
 
     def _safe_gen_path(self, rel):
         fname = pl.sanitize_filename(rel)
+        if not fname.lower().endswith(".html"):
+            return None, None
         real_dir = os.path.realpath(self.cfg.gen_dir)
         target = os.path.realpath(os.path.join(real_dir, fname))
-        if os.path.commonpath([real_dir, target]) != real_dir:
+        if target == real_dir or os.path.commonpath([real_dir, target]) != real_dir:
             return None, None
         return fname, target
 
@@ -359,6 +360,8 @@ class UploadHandler(BaseHTTPRequestHandler):
                 break
             chunks.append(chunk)
             remaining -= len(chunk)
+        if remaining > 0:
+            raise ValueError("请求体传输不完整")
         return b"".join(chunks)
 
     def do_POST(self):
