@@ -1,0 +1,102 @@
+name: Build iOS Simulator App (DeepGuqin)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "app/**"
+      - "program/模板/页面变体-Gemini-4-Neon-对谱精简版.html"
+      - ".github/workflows/build-ios.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "app/**"
+      - "program/模板/页面变体-Gemini-4-Neon-对谱精简版.html"
+      - ".github/workflows/build-ios.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-simulator:
+    name: Sync Web Assets & Build iOS Simulator App
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "app/package-lock.json"
+
+      - name: Install Capacitor dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Sync Web assets & run automated checks
+        run: |
+          node program/脚本/test_follow_engine.js
+          cd app
+          npm run sync:web
+          npm test
+
+      - name: Generate / Sync iOS native project & configure Info.plist
+        working-directory: app
+        run: |
+          if [ ! -d "ios" ]; then
+            npm run ios:add
+          else
+            npm run ios:sync
+          fi
+          npm run ios:configure
+
+      - name: Build universal iOS Simulator .app (unsigned, ready for Appetize.io)
+        working-directory: app/ios/App
+        run: |
+          if [ -d "App.xcworkspace" ]; then
+            CONTAINER_FLAG="-workspace App.xcworkspace"
+          else
+            CONTAINER_FLAG="-project App.xcodeproj"
+          fi
+          xcodebuild \
+            $CONTAINER_FLAG \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package App.app for Appetize.io / Simulator
+        working-directory: app/ios/App/build/Build/Products/Debug-iphonesimulator
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent App.app "$GITHUB_WORKSPACE/deepguqin-ios-simulator-app.zip"
+          ls -lh "$GITHUB_WORKSPACE/deepguqin-ios-simulator-app.zip"
+          SHA=$(shasum -a 256 "$GITHUB_WORKSPACE/deepguqin-ios-simulator-app.zip" | awk '{print $1}')
+          SIZE=$(du -h "$GITHUB_WORKSPACE/deepguqin-ios-simulator-app.zip" | awk '{print $1}')
+          {
+            echo "### DeepGuqin iOS Simulator App"
+            echo "- **File**: \`deepguqin-ios-simulator-app.zip\` (contains \`App.app\`, universal \`arm64 + x86_64\`)"
+            echo "- **Size**: \`$SIZE\`"
+            echo "- **SHA-256**: \`$SHA\`"
+            echo "- **Usage**: Upload the zip directly to Appetize.io (no unzip needed) to test on a virtual iPhone."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload iOS Simulator App artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepguqin-ios-simulator-app
+          path: deepguqin-ios-simulator-app.zip
+          retention-days: 14
+          if-no-files-found: error
