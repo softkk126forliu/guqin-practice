@@ -25,6 +25,7 @@ render_modal.js
 
 # 移动端 App 同步产物与原生构建缓存（app/android/.gitignore 已覆盖大部分 Android 产物）
 app/www/index.html
+app/www/score-importer.js
 app/www/scores/
 app/ios/App/Pods/
 app/ios/DerivedData/

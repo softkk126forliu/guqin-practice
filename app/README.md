@@ -3,8 +3,8 @@
 本目录是仓库顶层的 **Capacitor 6** 双端容器工程，与 [`../program/`](../program/) 平级隔离：
 
 - **单一事实来源（SSOT）**：跟谱页面本体、状态机与曲谱数据仍在 `program/` 中维护；本目录通过 `npm run sync:web` 将双端离线曲库外壳 [`shell/index.html`](shell/index.html) 与 [`../program/模板/页面变体-Gemini-4-Neon-对谱精简版.html`](../program/模板/页面变体-Gemini-4-Neon-对谱精简版.html) 单向同步至 `app/www/`，不在 Git 中重复保存第二份跟谱 HTML。
-- **双端共用曲库与本地导入**：内置《青城山下白素贞》，支持通过文件选择器导入任意 `guqin_page.py` / `upload_tool` 生成的离线 `.html` 琴谱并持久化至 IndexedDB（支持删除与一键打开），Android / iOS 共享同一套实现。
-- **Android 现阶段**：`app/android/` 已初始化，配齐麦克风双权限（`RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`）、练琴防熄屏（`FLAG_KEEP_SCREEN_ON`）、媒体音量键绑定、免手势播放、禁 `file://` 访问、横竖屏旋转延迟 150ms 重绘领奏镜（`drawLens`）以及零外链导航约束。
+- **双端共用曲库与安全纯数据导入**：内置《青城山下白素贞》，支持导入由 `guqin_page.py` / `upload_tool` 生成的离线 `.html` 琴谱。导入器（[`shell/score-importer.js`](shell/score-importer.js)）**绝不执行导入文件中的第三方脚本**，仅做离线与格式白名单校验后提取纯 JSON（`IMGS` / `ROWS` / `CELLS`）持久化至 IndexedDB，交由应用内置可信播放器（`scores/player.html`）渲染。
+- **Android 现阶段**：`app/android/` 已初始化，配齐麦克风双权限（`RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`）、**不申请 `INTERNET` 权限 + 原生 `OfflineBridgeWebViewClient` 拦截一切外网请求**、禁止云备份（`allowBackup="false"`）、练琴防熄屏（`FLAG_KEEP_SCREEN_ON`）、媒体音量键绑定、免手势播放、禁 `file://` 访问、以及横竖屏旋转延迟 150ms 重绘领奏镜（`drawLens`）。
 - **iOS 后期预留**：已内置 `@capacitor/ios`、`capacitor.config.json`（`contentInset: "never"`、`allowsLinkPreview: false`、`iosScheme: "capacitor"`）、自动化配置脚本 [`scripts/configure-ios.mjs`](scripts/configure-ios.mjs) 与 [`native-bridges/ios/GuqinAudioSessionPlugin.swift`](native-bridges/ios/GuqinAudioSessionPlugin.swift)，切到 macOS 后按下方 4 条命令即可生成并运行 Xcode 工程。
 
 ---
@@ -16,7 +16,8 @@ app/
 ├── package.json                  # Capacitor 6 双端依赖与常用脚本
 ├── capacitor.config.json         # Android + iOS 统一容器配置（零外链导航）
 ├── shell/
-│   └── index.html                # 双端通用离线曲库首页 + IndexedDB 本地导入容器
+│   ├── index.html                # 双端通用离线曲库首页 + 可信播放器容器（含离线 CSP）
+│   └── score-importer.js         # 离线边界校验与纯 JSON 曲谱数据提取器（零不可信脚本执行）
 ├── scripts/
 │   ├── sync-web.mjs              # 同步外壳与青城单页至 app/www/ 并做离线硬校验
 │   ├── test_app_sync.mjs         # 移动端配置、安全与权限约束自动化测试

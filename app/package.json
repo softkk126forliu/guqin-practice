@@ -2,6 +2,7 @@
   "name": "deepguqin-mobile-app",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "琴韵古琴陪练 — Android & iOS 双端 Capacitor 混合应用工程（资产同步自 ../program/）",
   "scripts": {
     "sync:web": "node scripts/sync-web.mjs",

@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  web-and-python-tests:
+    name: Web 跟谱状态机与 Python 制谱工具测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 跟谱状态机自动化回归
+        run: node program/脚本/test_follow_engine.js
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装上传台 Python 依赖
+        run: pip install -r program/脚本/upload_tool/requirements.txt
+
+      - name: 上传生成台单元测试
+        run: python -B -m unittest discover -s program/脚本/upload_tool -p "test_*.py" -v
+
+  android-capacitor-build:
+    name: Capacitor 双端校验与 Android Debug 构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: 安装 Capacitor 依赖并同步校验 Web 资产
+        working-directory: app
+        run: |
+          npm ci
+          npm run sync:web
+          npm run sync:web:check
+          npm test
+          npx cap sync android
+
+      - name: 运行 Android 单元测试并构建 Debug APK
+        working-directory: app/android
+        run: ./gradlew testDebugUnitTest assembleDebug

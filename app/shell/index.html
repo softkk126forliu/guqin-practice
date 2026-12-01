@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-src 'self'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>琴韵古琴陪练</title>
 <style>
@@ -324,7 +325,7 @@ html, body {
       <div id="importedList" class="score-list"></div>
 
       <div class="tip-box">
-        支持导入由 <code>guqin_page.py</code> 或本地上传台生成的离线单文件跟谱 <code>.html</code>。所有琴谱与听音处理均在设备本地离线完成，不上传服务器。
+        支持导入由 <code>guqin_page.py</code> 或本地上传台生成的离线单文件跟谱 <code>.html</code>。导入时仅提取校验后的纯曲谱数据（排图与音位 JSON），不执行文件中的第三方脚本；所有琴谱与听音处理均在设备本地离线完成。
       </div>
     </div>
   </main>
@@ -345,354 +346,347 @@ html, body {
 
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script>
-(() => {
-  'use strict';
+<script type="module">
+import { MAX_IMPORT_BYTES, extractScorePackage } from './score-importer.js';
 
-  const DB_NAME = 'deepguqin_library_v1';
-  const DB_VERSION = 1;
-  const STORE_NAME = 'scores';
-  const MAX_IMPORT_BYTES = 25 * 1024 * 1024; // 25 MB 上限，避免移动设备内存压力
+const DB_NAME = 'deepguqin_library_v1';
+const DB_VERSION = 1;
+const STORE_NAME = 'scores';
 
-  const BUILTIN_SCORES = [
-    {
-      id: 'builtin:baisuzhen',
-      title: '青城山下白素贞',
-      subtitle: '15 排 · 173 音 · Neon 对谱精简版',
-      url: 'scores/baisuzhen.html',
-      builtin: true
-    }
-  ];
-
-  const EXTERNAL_ASSET_PATTERNS = [
-    /<script\b[^>]*\bsrc\s*=\s*["']https?:\/\//i,
-    /<link\b[^>]*\bhref\s*=\s*["']https?:\/\//i
-  ];
-
-  const libraryView = document.getElementById('libraryView');
-  const playerView = document.getElementById('playerView');
-  const playerBar = document.getElementById('playerBar');
-  const playerTitle = document.getElementById('playerTitle');
-  const playerFrame = document.getElementById('playerFrame');
-  const builtinList = document.getElementById('builtinList');
-  const importedList = document.getElementById('importedList');
-  const importedCount = document.getElementById('importedCount');
-  const importBtn = document.getElementById('importBtn');
-  const fileInput = document.getElementById('fileInput');
-  const backBtn = document.getElementById('backBtn');
-  const toastEl = document.getElementById('toast');
-
-  let toastTimer = null;
-  let immObserver = null;
-  let playerOpen = false;
-
-  function showToast(msg) {
-    toastEl.textContent = msg;
-    toastEl.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+const BUILTIN_SCORES = [
+  {
+    id: 'builtin:baisuzhen',
+    title: '青城山下白素贞',
+    subtitle: '15 排 · 173 音 · Neon 对谱精简版',
+    url: 'scores/baisuzhen.html',
+    builtin: true
   }
+];
 
-  function openDb() {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('无法打开本地曲库数据库'));
-    });
-  }
+const libraryView = document.getElementById('libraryView');
+const playerView = document.getElementById('playerView');
+const playerBar = document.getElementById('playerBar');
+const playerTitle = document.getElementById('playerTitle');
+const playerFrame = document.getElementById('playerFrame');
+const builtinList = document.getElementById('builtinList');
+const importedList = document.getElementById('importedList');
+const importedCount = document.getElementById('importedCount');
+const importBtn = document.getElementById('importBtn');
+const fileInput = document.getElementById('fileInput');
+const backBtn = document.getElementById('backBtn');
+const toastEl = document.getElementById('toast');
 
-  async function listImportedScores() {
-    const db = await openDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => {
-        const items = (req.result || []).sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0));
-        resolve(items);
-      };
-      req.onerror = () => reject(req.error);
-    });
-  }
+let toastTimer = null;
+let immObserver = null;
+let playerOpen = false;
+let pendingImportedScore = null;
 
-  async function saveImportedScore(record) {
-    const db = await openDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  }
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2800);
+}
 
-  async function deleteImportedScore(id) {
-    const db = await openDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  }
-
-  function extractTitle(html, fileName) {
-    const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (m && m[1]) {
-      const cleaned = m[1].replace(/\s+/g, ' ').trim().replace(/^古琴跟谱\s*[·・:-]\s*/, '');
-      if (cleaned) return cleaned;
-    }
-    return fileName.replace(/\.(html|htm)$/i, '').trim() || '未命名琴谱';
-  }
-
-  function formatSize(bytes) {
-    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  }
-
-  function formatDate(ts) {
-    if (!ts) return '';
-    const d = new Date(ts);
-    const pad = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-
-  function createScoreCard(score) {
-    const card = document.createElement('div');
-    card.className = 'score-card';
-
-    const info = document.createElement('div');
-    info.className = 'score-info';
-
-    const titleRow = document.createElement('div');
-    titleRow.className = 'score-title-row';
-
-    const title = document.createElement('div');
-    title.className = 'score-title';
-    title.textContent = score.title;
-
-    const badge = document.createElement('span');
-    badge.className = `badge ${score.builtin ? 'badge-builtin' : 'badge-imported'}`;
-    badge.textContent = score.builtin ? '内置基线' : '本地导入';
-
-    titleRow.append(title, badge);
-
-    const meta = document.createElement('div');
-    meta.className = 'score-meta';
-    meta.textContent = score.builtin
-      ? score.subtitle
-      : `${formatSize(score.size)} · 导入于 ${formatDate(score.importedAt)}`;
-
-    info.append(titleRow, meta);
-
-    const actions = document.createElement('div');
-    actions.className = 'score-actions';
-
-    const openBtn = document.createElement('button');
-    openBtn.className = 'btn btn-open';
-    openBtn.type = 'button';
-    openBtn.textContent = '开始跟谱';
-    openBtn.addEventListener('click', () => openScore(score));
-    actions.appendChild(openBtn);
-
-    if (!score.builtin) {
-      const delBtn = document.createElement('button');
-      delBtn.className = 'btn btn-del';
-      delBtn.type = 'button';
-      delBtn.textContent = '删除';
-      delBtn.addEventListener('click', async () => {
-        if (!window.confirm(`确定删除已导入的《${score.title}》吗？`)) return;
-        try {
-          await deleteImportedScore(score.id);
-          await renderLibrary();
-          showToast(`已删除《${score.title}》`);
-        } catch (err) {
-          showToast(`删除失败：${err.message || err}`);
-        }
-      });
-      actions.appendChild(delBtn);
-    }
-
-    card.append(info, actions);
-    return card;
-  }
-
-  async function renderLibrary() {
-    builtinList.innerHTML = '';
-    for (const item of BUILTIN_SCORES) {
-      builtinList.appendChild(createScoreCard(item));
-    }
-
-    importedList.innerHTML = '';
-    try {
-      const imported = await listImportedScores();
-      importedCount.textContent = `${imported.length} 首`;
-      if (imported.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'empty-hint';
-        empty.textContent = '暂无导入琴谱，点击右上角「＋ 导入本地琴谱」选择单文件 .html 即可离线跟弹。';
-        importedList.appendChild(empty);
-      } else {
-        for (const item of imported) {
-          importedList.appendChild(createScoreCard(item));
-        }
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
-    } catch (err) {
-      importedCount.textContent = '读取失败';
-      showToast(`读取本地曲库失败：${err.message || err}`);
-    }
-  }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('无法打开本地曲库数据库'));
+  });
+}
 
-  function detachImmObserver() {
-    if (immObserver) {
-      immObserver.disconnect();
-      immObserver = null;
-    }
-    playerBar.classList.remove('hidden-imm');
-  }
+async function listImportedScores() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).getAll();
+    req.onsuccess = () => {
+      const items = (req.result || [])
+        .filter(item => Array.isArray(item.imgs) && Array.isArray(item.rows) && Array.isArray(item.cells))
+        .sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0));
+      resolve(items);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
 
-  function syncPlayerImmState() {
-    try {
-      const doc = playerFrame.contentDocument;
-      if (!doc || !doc.body) return;
-      const isImm = doc.body.classList.contains('imm');
-      playerBar.classList.toggle('hidden-imm', isImm);
-    } catch (_) {
-      // ignore if frame not ready
-    }
-  }
+async function saveImportedScore(record) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
 
-  function attachImmObserver() {
-    detachImmObserver();
-    try {
-      const doc = playerFrame.contentDocument;
-      if (!doc || !doc.body) return;
-      syncPlayerImmState();
-      immObserver = new MutationObserver(() => {
-        syncPlayerImmState();
-        triggerInnerDrawLens();
-      });
-      immObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
-    } catch (_) {
-      // ignore
-    }
-  }
+async function deleteImportedScore(id) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
 
-  function triggerInnerDrawLens() {
-    try {
-      const win = playerFrame.contentWindow;
-      if (win && typeof win.drawLens === 'function') {
-        win.drawLens();
+function formatSize(bytes) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDate(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function createScoreCard(score) {
+  const card = document.createElement('div');
+  card.className = 'score-card';
+
+  const info = document.createElement('div');
+  info.className = 'score-info';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'score-title-row';
+
+  const title = document.createElement('div');
+  title.className = 'score-title';
+  title.textContent = score.title;
+
+  const badge = document.createElement('span');
+  badge.className = `badge ${score.builtin ? 'badge-builtin' : 'badge-imported'}`;
+  badge.textContent = score.builtin ? '内置基线' : '本地导入';
+
+  titleRow.append(title, badge);
+
+  const meta = document.createElement('div');
+  meta.className = 'score-meta';
+  meta.textContent = score.builtin
+    ? score.subtitle
+    : `${score.rowCount || score.rows.length} 排 · ${score.cellCount || score.cells.length} 音 · ${formatSize(score.size)} · 导入于 ${formatDate(score.importedAt)}`;
+
+  info.append(titleRow, meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'score-actions';
+
+  const openBtn = document.createElement('button');
+  openBtn.className = 'btn btn-open';
+  openBtn.type = 'button';
+  openBtn.textContent = '开始跟谱';
+  openBtn.addEventListener('click', () => openScore(score));
+  actions.appendChild(openBtn);
+
+  if (!score.builtin) {
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn btn-del';
+    delBtn.type = 'button';
+    delBtn.textContent = '删除';
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`确定删除已导入的《${score.title}》吗？`)) return;
+      try {
+        await deleteImportedScore(score.id);
+        await renderLibrary();
+        showToast(`已删除《${score.title}》`);
+      } catch (err) {
+        showToast(`删除失败：${err.message || err}`);
       }
-    } catch (_) {
-      // ignore
-    }
+    });
+    actions.appendChild(delBtn);
   }
 
-  function openScore(score) {
-    detachImmObserver();
-    playerTitle.textContent = score.title;
-    libraryView.classList.add('hidden');
-    playerView.classList.add('active');
-    playerOpen = true;
+  card.append(info, actions);
+  return card;
+}
 
-    if (!window.history.state || window.history.state.view !== 'player') {
-      window.history.pushState({ view: 'player', scoreId: score.id }, '');
-    }
+async function renderLibrary() {
+  builtinList.innerHTML = '';
+  for (const item of BUILTIN_SCORES) {
+    builtinList.appendChild(createScoreCard(item));
+  }
 
-    if (score.builtin) {
-      playerFrame.removeAttribute('srcdoc');
-      playerFrame.src = score.url;
+  importedList.innerHTML = '';
+  try {
+    const imported = await listImportedScores();
+    importedCount.textContent = `${imported.length} 首`;
+    if (imported.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-hint';
+      empty.textContent = '暂无导入琴谱，点击右上角「＋ 导入本地琴谱」选择单文件 .html 即可离线跟弹。';
+      importedList.appendChild(empty);
     } else {
-      playerFrame.removeAttribute('src');
-      playerFrame.srcdoc = score.html;
-    }
-  }
-
-  function closePlayer(fromPopState = false) {
-    if (!playerOpen) return;
-    detachImmObserver();
-    playerOpen = false;
-    playerFrame.removeAttribute('srcdoc');
-    playerFrame.src = 'about:blank';
-    playerView.classList.remove('active');
-    libraryView.classList.remove('hidden');
-    if (!fromPopState && window.history.state && window.history.state.view === 'player') {
-      window.history.back();
-    }
-  }
-
-  playerFrame.addEventListener('load', () => {
-    if (!playerOpen) return;
-    attachImmObserver();
-    setTimeout(triggerInnerDrawLens, 80);
-  });
-
-  backBtn.addEventListener('click', () => closePlayer(false));
-
-  window.addEventListener('popstate', () => {
-    if (playerOpen) closePlayer(true);
-  });
-
-  importBtn.addEventListener('click', () => {
-    fileInput.value = '';
-    fileInput.click();
-  });
-
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files && fileInput.files[0];
-    if (!file) return;
-    if (!/\.(html|htm)$/i.test(file.name)) {
-      showToast('仅支持导入 .html 单文件跟谱页');
-      return;
-    }
-    if (file.size > MAX_IMPORT_BYTES) {
-      showToast('文件超过 25 MB 上限，无法导入');
-      return;
-    }
-    try {
-      const html = await file.text();
-      if (!/<html[\s>]/i.test(html) || !/<script[\s>]/i.test(html)) {
-        showToast('该文件不是有效的单文件跟谱 HTML');
-        return;
+      for (const item of imported) {
+        importedList.appendChild(createScoreCard(item));
       }
-      for (const pat of EXTERNAL_ASSET_PATTERNS) {
-        if (pat.test(html)) {
-          showToast('检测到外部网络资源引用，仅允许导入纯离线单文件琴谱');
-          return;
-        }
-      }
-      const record = {
-        id: `imported:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        title: extractTitle(html, file.name),
-        fileName: file.name,
-        size: file.size,
-        importedAt: Date.now(),
-        html,
-        builtin: false
-      };
-      await saveImportedScore(record);
-      await renderLibrary();
-      showToast(`已导入《${record.title}》`);
-    } catch (err) {
-      showToast(`导入失败：${err.message || err}`);
     }
-  });
+  } catch (err) {
+    importedCount.textContent = '读取失败';
+    showToast(`读取本地曲库失败：${err.message || err}`);
+  }
+}
 
-  // 供 Android/iOS 原生层在横竖屏旋转后触发领奏镜 Canvas 重绘
-  window.__deepGuqinRelayout = () => {
-    if (playerOpen) {
+function detachImmObserver() {
+  if (immObserver) {
+    immObserver.disconnect();
+    immObserver = null;
+  }
+  playerBar.classList.remove('hidden-imm');
+}
+
+function syncPlayerImmState() {
+  try {
+    const doc = playerFrame.contentDocument;
+    if (!doc || !doc.body) return;
+    const isImm = doc.body.classList.contains('imm');
+    playerBar.classList.toggle('hidden-imm', isImm);
+  } catch (_) {
+    // ignore if frame not ready
+  }
+}
+
+function attachImmObserver() {
+  detachImmObserver();
+  try {
+    const doc = playerFrame.contentDocument;
+    if (!doc || !doc.body) return;
+    syncPlayerImmState();
+    immObserver = new MutationObserver(() => {
+      syncPlayerImmState();
       triggerInnerDrawLens();
-    }
-  };
+    });
+    immObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+  } catch (_) {
+    // ignore
+  }
+}
 
-  renderLibrary();
-})();
+function triggerInnerDrawLens() {
+  try {
+    const win = playerFrame.contentWindow;
+    if (win && typeof win.drawLens === 'function') {
+      win.drawLens();
+    }
+  } catch (_) {
+    // ignore
+  }
+}
+
+// 仅供内置可信播放器（scores/player.html）读取已校验的纯 JSON 曲谱数据
+window.__consumeImportedScore = () => {
+  const payload = pendingImportedScore;
+  pendingImportedScore = null;
+  return payload;
+};
+
+function openScore(score) {
+  detachImmObserver();
+  playerTitle.textContent = score.title;
+  libraryView.classList.add('hidden');
+  playerView.classList.add('active');
+  playerOpen = true;
+
+  if (!window.history.state || window.history.state.view !== 'player') {
+    window.history.pushState({ view: 'player', scoreId: score.id }, '');
+  }
+
+  if (score.builtin) {
+    pendingImportedScore = null;
+    playerFrame.src = score.url;
+  } else {
+    pendingImportedScore = {
+      title: score.title,
+      imgs: score.imgs,
+      rows: score.rows,
+      cells: score.cells
+    };
+    playerFrame.src = `scores/player.html?t=${Date.now()}`;
+  }
+}
+
+function closePlayer(fromPopState = false) {
+  if (!playerOpen) return;
+  detachImmObserver();
+  pendingImportedScore = null;
+  playerOpen = false;
+  playerFrame.src = 'about:blank';
+  playerView.classList.remove('active');
+  libraryView.classList.remove('hidden');
+  if (!fromPopState && window.history.state && window.history.state.view === 'player') {
+    window.history.back();
+  }
+}
+
+playerFrame.addEventListener('load', () => {
+  if (!playerOpen) return;
+  attachImmObserver();
+  setTimeout(triggerInnerDrawLens, 80);
+});
+
+backBtn.addEventListener('click', () => closePlayer(false));
+
+window.addEventListener('popstate', () => {
+  if (playerOpen) closePlayer(true);
+});
+
+importBtn.addEventListener('click', () => {
+  fileInput.value = '';
+  fileInput.click();
+});
+
+fileInput.addEventListener('change', async () => {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  if (!/\.(html|htm)$/i.test(file.name)) {
+    showToast('仅支持导入 .html 单文件跟谱页');
+    return;
+  }
+  if (file.size > MAX_IMPORT_BYTES) {
+    showToast('文件超过 25 MB 上限，无法导入');
+    return;
+  }
+  try {
+    const html = await file.text();
+    const pkg = extractScorePackage(html, file.name);
+    const record = {
+      id: `imported:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      title: pkg.title,
+      fileName: file.name,
+      size: file.size,
+      importedAt: Date.now(),
+      rowCount: pkg.rowCount,
+      cellCount: pkg.cellCount,
+      imgs: pkg.imgs,
+      rows: pkg.rows,
+      cells: pkg.cells,
+      builtin: false
+    };
+    await saveImportedScore(record);
+    await renderLibrary();
+    showToast(`已导入《${record.title}》（${record.rowCount} 排 / ${record.cellCount} 音）`);
+  } catch (err) {
+    showToast(`导入失败：${err.message || err}`);
+  }
+});
+
+// 供 Android/iOS 原生层在横竖屏旋转后触发领奏镜 Canvas 重绘
+window.__deepGuqinRelayout = () => {
+  if (playerOpen) {
+    triggerInnerDrawLens();
+  }
+};
+
+renderLibrary();
 </script>
 </body>
 </html>
