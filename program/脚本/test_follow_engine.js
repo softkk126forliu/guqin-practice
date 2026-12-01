@@ -98,13 +98,15 @@ const neonData = extractEngineSource(NEON_HTML);
 const agronData = extractEngineSource(AGRON_HTML);
 const createFollowEngine = loadCreateFollowEngine(tplData.src);
 
-test("T0 模板与两份交付页的状态机源码完全一致，且已移除命中/待校准计数", () => {
+test("T0 模板与两份交付页的状态机源码一致、已去计数且 micTick 走真实 micMuted 分支", () => {
   assert.strictEqual(neonData.src, tplData.src, "Neon 交付页与 page.template.html 状态机不一致");
   assert.strictEqual(agronData.src, tplData.src, "Agron 参照页与 page.template.html 状态机不一致（需重跑 build）");
   for (const [label, data] of [["page.template.html", tplData], ["Neon 交付页", neonData], ["Agron 参照页", agronData]]) {
     assert.ok(!data.html.includes('id="hitCnt"'), `${label} 仍残留 hitCnt`);
     assert.ok(!data.html.includes('id="missCnt"'), `${label} 仍残留 missCnt`);
     assert.ok(!data.html.includes("待校准"), `${label} 仍残留「待校准」文案`);
+    assert.ok(!data.html.includes("if (now < micMuteUntil) return;"), `${label} 的 micTick 不应提前 return 绕过状态机`);
+    assert.ok(data.html.includes("micMuted: now < micMuteUntil"), `${label} 的 micTick 必须向 follow.step 传入 micMuted: now < micMuteUntil`);
   }
 });
 
@@ -162,7 +164,7 @@ test("T2 方案 A 核心（你停光标就停）：智能伴随下停琴后长�
   assert.ok(tailRes.every(r => !r.action.startsWith("advance_")), "长余音期间不应有任何 advance 动作");
 });
 
-test("T3 方案 A 智能伴随：新起音过早不推进，达到 0.92×expectedMs 后新起音可平滑推进 1 音且不连跳", () => {
+test("T3 方案 A + 弦音可信度：咳嗽/碰桌等无音高噪声不推进，确认窗口内稳定弦音起音才推进 1 音", () => {
   const cells = [
     makeCell(0, 0, 0, 1, 0), // C (1000ms)
     makeCell(0, 1, 2, 1, 0), // D (1000ms)
@@ -174,23 +176,39 @@ test("T3 方案 A 智能伴随：新起音过早不推进，达到 0.92×expecte
   pluck(eng, 1000, 60, { mode: "smart", frames: 3 });
   assert.strictEqual(eng.state.idx, 1);
 
-  // 先静音几帧让包络回落，以便后续起音能被正确检测
-  feedFrames(eng, 1180, 5, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
+  // 回落包络后，在达到节拍门槛（>=920ms）时模拟“咳嗽/碰桌”（高能量起音但无稳定音高 freq=-1）-> 绝不推进
+  feedFrames(eng, 1200, 18, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
+  const cough = feedFrames(eng, 2050, 4, (i, now) => ({
+    now,
+    rms: 0.11 * Math.pow(0.8, i),
+    freq: -1,
+    micMuted: false,
+    mode: "smart",
+    spd: 1,
+    sens: 6
+  }));
+  assert.strictEqual(eng.state.idx, 1, "无有效音高的咳嗽/碰桌噪声不得推进光标");
+  assert.ok(cough.every(r => !r.action.startsWith("advance_")));
 
-  // 仅过了 ~400ms（< 920ms），新起音但 YIN 瞬态未检出音高 -> 不应靠时间门槛推进
-  const early = eng.step({ now: 1450, rms: 0.09, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 });
-  assert.strictEqual(early.action, "no_pitch");
-  assert.strictEqual(eng.state.idx, 1);
+  // 模拟不稳定跳变音高噪声（帧间音高乱跳）-> 同样不得推进
+  feedFrames(eng, 2250, 6, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
+  const erraticFreqs = [midiToFreq(61), midiToFreq(66), midiToFreq(71), midiToFreq(58)];
+  feedFrames(eng, 2550, 4, (i, now) => ({
+    now,
+    rms: 0.10 * Math.pow(0.85, i),
+    freq: erraticFreqs[i],
+    micMuted: false,
+    mode: "smart",
+    spd: 1,
+    sens: 6
+  }));
+  assert.strictEqual(eng.state.idx, 1, "帧间乱跳的无序噪声不得推进光标");
 
-  // 静音回落后，在 elapsed >= 920ms 时来一次新起音（即使 YIN 首帧 freq=-1）-> 推进 1 音到 index=2
-  feedFrames(eng, 1500, 8, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
-  const onBeat = eng.step({ now: 2050, rms: 0.09, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 });
-  assert.strictEqual(onBeat.action, "advance_onset");
-  assert.strictEqual(eng.state.idx, 2);
-
-  // 同一音的后续衰减帧不会把光标再推到 3
-  feedFrames(eng, 2095, 6, (i, now) => ({ now, rms: 0.06 * Math.pow(0.85, i), freq: midiToFreq(62), micMuted: false, mode: "smart", spd: 1, sens: 6 }));
-  assert.strictEqual(eng.state.idx, 2);
+  // 真实可信弦音起音（在节拍门槛后，哪怕弹成偏音 F#4 = MIDI 66，只要 45~320ms 确认窗内连续两帧稳定弦音）-> 推进 1 音到 index=2
+  feedFrames(eng, 2800, 6, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
+  const realPluck = pluck(eng, 3100, 66, { mode: "smart", frames: 5, peakRms: 0.10, decay: 0.88 });
+  assert.ok(realPluck.some(r => r.action === "advance_onset"), "确认窗口内稳定弦音应触发 advance_onset");
+  assert.strictEqual(eng.state.idx, 2, "单次拨弦只推进 1 音，不得连跳到 3");
 });
 
 test("T4 同音反复（6 6 6）防连跳：smart 与 strict 模式均需新起音才逐个推进", () => {
@@ -278,18 +296,19 @@ test("T6 前瞻跳音必须有新起音：无新起音的旧余音不得误触�
   assert.ok(res.some(r => r.action === "hold_same_or_stale"));
 });
 
-test("T7 防自激屏蔽窗口（micMuted=true）：屏蔽期内高能量匹配音完全忽略", () => {
+test("T7 防自激屏蔽窗口（micMuted=true）：屏蔽期内高能量匹配音不推进且标记需新起音", () => {
   const cells = [makeCell(0, 0, 0, 1, 0), makeCell(0, 1, 2, 1, 0)];
   const eng = createFollowEngine(cells, () => 60, i => cells[i].d);
   eng.start(1000, 1);
 
   const muted = pluck(eng, 1000, 60, { mode: "smart", frames: 5, micMuted: true });
   assert.strictEqual(eng.state.idx, 0);
-  assert.strictEqual(eng.state.env, 0, "屏蔽期不应污染包络 env");
+  assert.strictEqual(eng.state.requireFreshOnset, true, "屏蔽期后必须要求新起音");
+  assert.ok(eng.state.env >= 0.08, "屏蔽期应抬升包络上限以压制后续试听余音");
   assert.ok(muted.every(r => r.action === "muted"));
 });
 
-test("T8 休止符时长计入节拍门槛：跨休止符后过早起音不触发 advance_onset", () => {
+test("T8 休止符时长计入节拍门槛：跨休止符后过早可信弦音不触发 advance_onset，达标后才推进", () => {
   const cells = [
     makeCell(0, 0, 0, 1, 0),   // C (1000ms)
     makeCell(0, 1, 0, 1, 1),   // 休止 (1000ms) -> 合计预期 2000ms
@@ -303,15 +322,15 @@ test("T8 休止符时长计入节拍门槛：跨休止符后过早起音不触�
   assert.strictEqual(eng.state.idx, 2);
   assert.strictEqual(eng.state.restHoldMs, 1000);
 
-  // 回落包络后在 elapsed=1100ms（< 0.92 * 2000 = 1840ms）出现无音高起音 -> 不应提前推进
+  // 回落包络后在 elapsed=1100ms（< 0.92 * 2000 = 1840ms）弹一个无关稳定弦音 F#4 -> 不应提前推进
   feedFrames(eng, 1200, 10, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
-  eng.step({ now: 2150, rms: 0.09, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 });
+  pluck(eng, 2150, 66, { mode: "smart", frames: 3, peakRms: 0.09 });
   assert.strictEqual(eng.state.idx, 2);
 
-  // 回落包络后在 elapsed >= 1840ms 出现新起音 -> 正常推进
-  feedFrames(eng, 2300, 10, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
-  const r = eng.step({ now: 2950, rms: 0.09, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 });
-  assert.strictEqual(r.action, "advance_onset");
+  // 回落包络后在 elapsed >= 1840ms 弹稳定弦音 F#4 -> 正常触发 advance_onset 推进到 3
+  feedFrames(eng, 2350, 10, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
+  const r = pluck(eng, 2950, 66, { mode: "smart", frames: 3, peakRms: 0.09 });
+  assert.ok(r.some(x => x.action === "advance_onset"));
   assert.strictEqual(eng.state.idx, 3);
 });
 
@@ -378,6 +397,65 @@ test("T10 真实《青城山下白素贞》173 音前两排全流程仿真 + 停
     return { now, rms, freq: tailFreq, micMuted: false, mode: "smart", spd: 1, sens: 6 };
   });
   assert.strictEqual(eng.state.idx, row3FirstPlayable, "停琴 3 秒后光标不得漂移");
+});
+
+test("T11 回归：曲首有休止符时按「重来」不漏掉第一个可弹音", () => {
+  const cells = [
+    makeCell(0, 0, 0, 0.5, 1), // 0: 曲首休止符（如《青城山下白素贞》首格）
+    makeCell(0, 1, 0, 1, 0),   // 1: 第 1 个可弹音 C
+    makeCell(0, 2, 2, 1, 0),   // 2: 第 2 个可弹音 D
+    makeCell(0, 3, 4, 1, 0)    // 3: 第 3 个可弹音 E
+  ];
+  const eng = createFollowEngine(cells, () => 60, i => cells[i].d);
+  eng.start(1000, 1);
+  assert.strictEqual(eng.state.idx, 1);
+
+  // 先弹到后面，再按「重来」
+  pluck(eng, 1000, 60, { mode: "smart", frames: 3 });
+  assert.strictEqual(eng.state.idx, 2);
+
+  const afterReset = eng.reset(2000, 1);
+  assert.strictEqual(afterReset, 1, "reset() 应与 start() 一致跳过曲首休止符，停在第 1 个可弹音");
+  assert.strictEqual(eng.state.idx, 1);
+
+  // 弹响第 1 个可弹音 C -> 光标精确推进到第 2 个可弹音（索引 2），不得越过或漏掉
+  pluck(eng, 2100, 60, { mode: "smart", frames: 4 });
+  assert.strictEqual(eng.state.idx, 2, "重来后弹响第 1 音应正好停在第 2 音");
+});
+
+test("T12 回归：麦克风已开启时点谱试听，屏蔽解除后的 3 秒试听余音不得自激推进光标", () => {
+  const cells = [
+    makeCell(0, 0, 0, 1, 0), // C
+    makeCell(0, 1, 2, 1, 0), // D（用户点击此音试听）
+    makeCell(0, 2, 4, 1, 0)  // E
+  ];
+  const eng = createFollowEngine(cells, () => 60, i => cells[i].d);
+  eng.start(1000, 1);
+
+  // 用户点击第 1 音（D4）触发 jumpTo + previewCell（220ms 屏蔽窗口）
+  eng.jumpTo(1, 2000, true);
+  assert.strictEqual(eng.state.idx, 1);
+
+  // 220ms 屏蔽期内（5 帧 × 45ms = 225ms），喇叭发出 D4 试听音
+  let rms = 0.09;
+  feedFrames(eng, 2000, 5, (i, now) => {
+    rms *= 0.95;
+    return { now, rms, freq: midiToFreq(62), micMuted: true, mode: "smart", spd: 1, sens: 6 };
+  });
+  assert.strictEqual(eng.state.idx, 1);
+
+  // 屏蔽解除后，KS 试听余音继续以 D4 衰减 3 秒（67 帧 × 45ms ≈ 3015ms）-> 光标绝不自行前进
+  const tailRes = feedFrames(eng, 2225, 67, (i, now) => {
+    rms = Math.max(0.007, rms * 0.96);
+    return { now, rms, freq: midiToFreq(62), micMuted: false, mode: "smart", spd: 1, sens: 6 };
+  });
+  assert.strictEqual(eng.state.idx, 1, "试听余音解除屏蔽后不得自激推进光标");
+  assert.ok(tailRes.every(r => !r.action.startsWith("advance_")));
+
+  // 之后静音片刻，用户真正新拨响 D4 -> 光标才正常推进到 index=2
+  feedFrames(eng, 5300, 6, (i, now) => ({ now, rms: 0.001, freq: -1, micMuted: false, mode: "smart", spd: 1, sens: 6 }));
+  pluck(eng, 5600, 62, { mode: "smart", frames: 4, peakRms: 0.09 });
+  assert.strictEqual(eng.state.idx, 2, "用户真实起音后应正常推进");
 });
 
 console.log(`\n测试汇总：${passed} 通过，${failed} 失败`);

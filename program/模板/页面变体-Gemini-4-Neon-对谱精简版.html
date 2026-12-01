@@ -1288,6 +1288,7 @@ function createFollowEngine(cells, getBpm, getDur) {
     lastWarnTime: -Infinity,
     noteEnterTime: 0,
     smartStarted: false,
+    requireFreshOnset: false,
     restHoldMs: 0,
     lastHitIdx: -1,
     lastSpd: 1,
@@ -1322,6 +1323,7 @@ function createFollowEngine(cells, getBpm, getDur) {
     st.lastAdvPcs = [];
     st.lastWarnTime = -Infinity;
     st.smartStarted = false;
+    st.requireFreshOnset = false;
     st.restHoldMs = 0;
     st.lastHitIdx = -1;
     st.lastSpd = effSpd;
@@ -1331,19 +1333,10 @@ function createFollowEngine(cells, getBpm, getDur) {
   }
 
   function reset(now, spd) {
+    const effSpd = spd > 0 ? spd : 1;
     st.idx = 0;
-    st.env = 0;
-    st.onsetTime = -Infinity;
-    st.pitchHist = [];
-    st.lastAdvPcs = [];
-    st.lastWarnTime = -Infinity;
-    st.noteEnterTime = now || 0;
-    st.smartStarted = false;
-    st.restHoldMs = 0;
-    st.lastHitIdx = -1;
-    st.lastSpd = spd > 0 ? spd : 1;
     st.warnSet.clear();
-    return st.idx;
+    return start(now || 0, effSpd);
   }
 
   function jumpTo(newIdx, now, clearWarn = false) {
@@ -1353,6 +1346,7 @@ function createFollowEngine(cells, getBpm, getDur) {
     st.lastAdvPcs = [];
     st.lastHitIdx = -1;
     st.smartStarted = false;
+    st.requireFreshOnset = false;
     st.restHoldMs = 0;
     if (clearWarn) st.warnSet.delete(st.idx);
     if (typeof now === "number") st.noteEnterTime = now;
@@ -1383,6 +1377,12 @@ function createFollowEngine(cells, getBpm, getDur) {
       return { action: "done", idx: st.idx, meterPct: 0, heardMidi: -1, heardFreq: -1 };
     }
     if (micMuted) {
+      // 屏蔽期（点谱试听/节拍器发声）：清空音高缓存并抬升包络上限，
+      // 解除屏蔽后要求用户新起音，防止试听长余音自激推进光标。
+      st.pitchHist = [];
+      st.onsetTime = -Infinity;
+      st.requireFreshOnset = true;
+      if (rms > st.env) st.env = rms;
       return { action: "muted", idx: st.idx, meterPct: 0, heardMidi: -1, heardFreq: -1 };
     }
 
@@ -1402,21 +1402,6 @@ function createFollowEngine(cells, getBpm, getDur) {
     const anchorIdx = st.lastHitIdx >= 0 ? st.lastHitIdx : st.idx;
     const anchor = cells[anchorIdx] || cur;
     const expectedMs = getDur(anchorIdx) * (60000 / (getBpm(anchor.r) * effSpd)) + st.restHoldMs;
-
-    // 智能伴随（方案 A）：仅在有明确新起音（onset）且达到节拍门槛时推进，
-    // 移除仅凭余音持续时间自动盲推的分支，确保停琴即停。
-    if (isSmart && st.smartStarted && st.idx < cells.length && (now - st.onsetTime) < 280) {
-      const elapsed = now - st.noteEnterTime;
-      if (elapsed >= expectedMs * 0.92) {
-        const prevCell = cells[st.idx];
-        st.lastHitIdx = st.idx;
-        st.lastAdvPcs = prevCell && Array.isArray(prevCell.pcs) ? prevCell.pcs.slice() : [];
-        st.onsetTime = -Infinity;
-        st.pitchHist = [];
-        advanceTo(st.idx + 1, now, effSpd);
-        return { action: "advance_onset", idx: st.idx, meterPct, heardMidi: -1, heardFreq: -1 };
-      }
-    }
 
     if (rms < gate) {
       st.pitchHist = [];
@@ -1439,7 +1424,9 @@ function createFollowEngine(cells, getBpm, getDur) {
       return { action: "listening", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
     }
 
-    const fresh = (now - st.onsetTime) < 680;
+    const onsetAge = now - st.onsetTime;
+    const fresh = onsetAge < 680;
+    const isRepeatPc = st.lastAdvPcs.includes(pc);
     let matchOffset = -1, lookCnt = 0;
     // 纯听音（strict）只认当前音；智能伴随（smart）允许最多前瞻 3 个非休止音
     const maxLook = isSmart ? 3 : 1;
@@ -1451,11 +1438,11 @@ function createFollowEngine(cells, getBpm, getDur) {
     }
 
     if (matchOffset >= 0) {
-      const isRepeatPc = st.lastAdvPcs.includes(pc);
-      if ((lookCnt > 0 || isRepeatPc) && !fresh) {
+      if ((lookCnt > 0 || isRepeatPc || st.requireFreshOnset) && !fresh) {
         return { action: "hold_same_or_stale", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
       }
       st.smartStarted = true;
+      st.requireFreshOnset = false;
       st.lastHitIdx = st.idx + matchOffset;
       const skipped = [];
       for (let q = 0; q < matchOffset; q++) {
@@ -1476,6 +1463,24 @@ function createFollowEngine(cells, getBpm, getDur) {
         heardMidi: m,
         heardFreq: f
       };
+    }
+
+    // 智能伴随（方案 A + 弦音可信度确认）：仅在有新起音且起音后确认窗口（45~320ms）内
+    // 检出连续两帧稳定弦音、并达到节拍门槛时推进 1 音，过滤咳嗽/碰桌等无音高噪声。
+    if (
+      isSmart &&
+      st.smartStarted &&
+      onsetAge >= 45 &&
+      onsetAge < 320 &&
+      (now - st.noteEnterTime) >= expectedMs * 0.92
+    ) {
+      st.requireFreshOnset = false;
+      st.lastHitIdx = st.idx;
+      st.lastAdvPcs = [pc];
+      st.onsetTime = -Infinity;
+      st.pitchHist = [];
+      advanceTo(st.idx + 1, now, effSpd);
+      return { action: "advance_onset", idx: st.idx, meterPct, heardMidi: m, heardFreq: f };
     }
 
     if (fresh && (now - st.lastWarnTime) > 520) {
@@ -1899,7 +1904,6 @@ function stopMic() {
 function micTick() {
   if (!analyser || idx >= CELLS.length) return;
   const now = performance.now();
-  if (now < micMuteUntil) return; // 点击查音/节拍器发声时防自激屏蔽
   analyser.getFloatTimeDomainData(micBuf);
   let sum = 0;
   for (let i = 0; i < micBuf.length; i++) sum += micBuf[i] * micBuf[i];
@@ -1909,7 +1913,7 @@ function micTick() {
     now,
     rms,
     getFreq: () => yinPitch(micBuf, mac.sampleRate),
-    micMuted: false,
+    micMuted: now < micMuteUntil, // 点击查音/节拍器发声时进入状态机防自激分支
     mode: $("#followMode").value,
     spd: +$("#spd").value / 100 || 1,
     sens: +$("#sens").value
