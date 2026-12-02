@@ -1,19 +1,37 @@
 #!/usr/bin/env node
 /**
- * 移动端 Capacitor 工程结构、纯数据导入隔离、XSS 防护、严格离线边界与权限约束自动化校验。
+ * 移动端 Capacitor 工程结构、纯数据导入隔离、XSS/图片炸弹防护、
+ * 严格离线边界、双端原生策略与 CI 约束自动化校验。
  */
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkOfflineSafe, extractScorePackage } from '../shell/score-importer.js';
+import { configureIosProject, MIN_IOS_VERSION } from './configure-ios.mjs';
+import {
+  MAX_SINGLE_IMAGE_BYTES,
+  checkOfflineSafe,
+  extractScorePackage
+} from '../shell/score-importer.js';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolve(SCRIPT_DIR, '..');
 const REPO_ROOT = resolve(APP_DIR, '..');
 
-const VALID_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+// 1x1 合法 PNG
+const VALID_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+// 1x1 合法 JPEG（SOI + APP0 + SOF0(1x1) + EOI）
+const VALID_JPEG_1X1_B64 = Buffer.from([
+  0xff, 0xd8,
+  0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+  0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+  0xff, 0xd9
+]).toString('base64');
 
 let passed = 0;
 
@@ -43,7 +61,7 @@ test('A1 Capacitor 配置正确设置双端离线与安全区参数', () => {
   assert.equal(cfg.ios.allowsLinkPreview, false);
 });
 
-test('A2 双端曲库外壳具备离线 CSP、纯数据播放器路由、切后台停麦且绝不使用 srcdoc', () => {
+test('A2 双端曲库外壳具备离线 CSP、纯数据播放器路由、作用域常亮与切后台停麦且绝不使用 srcdoc', () => {
   const html = readFileSync(resolve(APP_DIR, 'shell', 'index.html'), 'utf8');
   assert.match(html, /http-equiv="Content-Security-Policy"/);
   assert.match(html, /connect-src 'none'/);
@@ -52,12 +70,13 @@ test('A2 双端曲库外壳具备离线 CSP、纯数据播放器路由、切后�
   assert.match(html, /allow="microphone;\s*autoplay"/);
   assert.match(html, /window\.__deepGuqinRelayout/);
   assert.match(html, /window\.__deepGuqinStopMic/);
+  assert.match(html, /setNativeKeepScreenOn/);
   assert.match(html, /visibilitychange/);
   assert.doesNotMatch(html, /\bsrcdoc\b/);
   assert.equal(checkOfflineSafe(html).ok, true);
 });
 
-test('A3 同步产物（baisuzhen.html 与 player.html）含离线 CSP、安全 DOM 渲染且无旧标题残留', () => {
+test('A3 同步产物（baisuzhen.html 与 player.html）含离线 CSP、安全 DOM 渲染、渲染前像素校验且无旧标题残留', () => {
   const baisuzhenPath = resolve(APP_DIR, 'www', 'scores', 'baisuzhen.html');
   const playerPath = resolve(APP_DIR, 'www', 'scores', 'player.html');
   assert.ok(existsSync(baisuzhenPath), '请先运行 npm run sync:web 生成 baisuzhen.html');
@@ -75,12 +94,14 @@ test('A3 同步产物（baisuzhen.html 与 player.html）含离线 CSP、安全 
     assert.equal(checkOfflineSafe(text).ok, true, `${label} 未通过离线校验`);
   }
 
-  // 验证可信播放器完整更新全部可见标题与谱头节点，且静态 DOM 不残留《青城》字样
+  // 验证可信播放器完整更新全部可见标题与谱头节点、静态 DOM 不残留《青城》、并校验图片解码尺寸
   assert.match(player, /__consumeImportedScore/);
   assert.match(player, /document\.querySelector\("\.brand-title"\)/);
   assert.match(player, /document\.querySelector\("\.brand-meta"\)/);
   assert.match(player, /document\.querySelector\("\.sheet-head h1"\)/);
   assert.match(player, /document\.querySelector\("\.sheet-head p"\)/);
+  assert.match(player, /im\.naturalWidth/);
+  assert.match(player, /im\.removeAttribute\("src"\)/);
   assert.doesNotMatch(player, /<h2[^>]*class="brand-title"[^>]*>青城/);
   assert.doesNotMatch(player, /<h1>青城/);
   assert.doesNotMatch(player, /const IMGS = \["iVBOR/);
@@ -101,16 +122,15 @@ test('A4 纯数据导入器正确解析真实《青城》单页（含标题/谱�
   assert.equal(pkg.rows.length, 15);
   assert.equal(pkg.cells.length, 173);
   assert.equal('html' in pkg, false);
-  // 确认撮双音的数组型 oct_shift 被完整保留，未退化为 null
   assert.ok(pkg.cells.some(c => Array.isArray(c.oct_shift) && c.oct_shift.length === 2));
 });
 
-test('A5 纯数据导入器支持 page.template.html 格式的标题与副标题提取', () => {
+test('A5 纯数据导入器支持 page.template.html 标题/副标题、pc-only 音位及合法 JPEG 排图', () => {
   const templateStyleHtml = `<!DOCTYPE html><html><head><title>古琴跟谱 · 仙翁操</title></head><body>
 <div class="brand"><b>仙翁操</b><span>1 = F 正调 · 开指曲</span></div>
 <script>
 const IMGS = ["${VALID_PNG_B64}"];
-const ROWS = [{"w": 2800, "h": 380, "bpm": 60, "count": 1}];
+const ROWS = [{"w": 1, "h": 1, "bpm": 60, "count": 1}];
 const CELLS = [{"r": 0, "ni": 0, "p": ["5"], "pcs": [7], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": 0}];
 function createFollowEngine() {}
 </script></body></html>`;
@@ -120,7 +140,6 @@ function createFollowEngine() {}
   assert.equal(pkg.subtitle, '1 = F 正调 · 开指曲');
   assert.equal(pkg.sheetMeta, '1 = F 正调 · 开指曲');
 
-  // 兼容 guqin_page.py 的 pc-only 单元格（p: [], pcs: [7]）及基于 pcs.length 的数组型 oct_shift
   const pcOnlyHtml = templateStyleHtml.replace(
     '[{"r": 0, "ni": 0, "p": ["5"], "pcs": [7], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": 0}]',
     '[{"r": 0, "ni": 0, "p": [], "pcs": [7], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "d1", "oct_shift": [0]}]'
@@ -129,20 +148,44 @@ function createFollowEngine() {}
   assert.deepEqual(pcOnlyPkg.cells[0].p, []);
   assert.deepEqual(pcOnlyPkg.cells[0].pcs, [7]);
   assert.deepEqual(pcOnlyPkg.cells[0].oct_shift, [0]);
+
+  const jpegHtml = templateStyleHtml.replace(VALID_PNG_B64, VALID_JPEG_1X1_B64);
+  const jpegPkg = extractScorePackage(jpegHtml, 'jpeg_ok.html');
+  assert.equal(jpegPkg.imgs[0], VALID_JPEG_1X1_B64);
 });
 
-test('A6 严格阻断拆分标签 XSS（<svg /onload=alert()>）、外链、网络 API 与非法字段范围', () => {
-  const baseHtml = (rowsJson, cellsJson, extraHead = '', extraBody = '', extraJs = '') =>
+test('A6 严格阻断拆分标签 XSS、实体反转义注入、解压炸弹/超大图片、外链、网络 API 与非法字段范围', () => {
+  const baseHtml = (rowsJson, cellsJson, extraHead = '', extraBody = '', extraJs = '', imgsJson = `["${VALID_PNG_B64}"]`) =>
     `<!DOCTYPE html><html><head><title>古琴跟谱 · 测试曲</title>${extraHead}</head><body>${extraBody}<script>
-const IMGS = ["${VALID_PNG_B64}"];
+const IMGS = ${imgsJson};
 const ROWS = ${rowsJson};
 const CELLS = ${cellsJson};
 function createFollowEngine() {${extraJs}}
 </script></body></html>`;
 
-  const okRows = '[{"w": 2800, "h": 380, "bpm": 60, "count": 1}]';
+  const okRows = '[{"w": 1, "h": 1, "bpm": 60, "count": 1}]';
   const okCells = '[{"r": 0, "ni": 0, "p": ["1"], "pcs": [0], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": null}]';
   assert.equal(extractScorePackage(baseHtml(okRows, okCells), 'ok.html').title, '测试曲');
+
+  // cleanPlainText 不反转义 &lt;/&gt;，不会还原字面 <script>
+  const escapedTagHtml = baseHtml(okRows, okCells).replace(
+    '古琴跟谱 · 测试曲',
+    '&lt;script&gt;alert(1)&lt;/script&gt;'
+  );
+  const escapedPkg = extractScorePackage(escapedTagHtml, 'escaped.html');
+  assert.doesNotMatch(escapedPkg.title, /<script>/i);
+
+  // 构造超出单张体积上限的 PNG（合法 1x1 IHDR，但体积 > 4MB）
+  const validPngBuf = Buffer.from(VALID_PNG_B64, 'base64');
+  const oversizedBuf = Buffer.alloc(MAX_SINGLE_IMAGE_BYTES + 128);
+  validPngBuf.copy(oversizedBuf);
+  const oversizedPngB64 = oversizedBuf.toString('base64');
+
+  // 构造 PNG 解压炸弹（IHDR 宣称 10000x10000 像素）
+  const bombBuf = Buffer.from(VALID_PNG_B64, 'base64');
+  bombBuf.writeUInt32BE(10000, 16);
+  bombBuf.writeUInt32BE(10000, 20);
+  const bombPngB64 = bombBuf.toString('base64');
 
   const maliciousCases = [
     [
@@ -161,7 +204,18 @@ function createFollowEngine() {${extraJs}}
     ],
     [
       'ROWS.count 总和与 CELLS 长度不一致',
-      baseHtml('[{"w": 2800, "h": 380, "bpm": 60, "count": 2}]', okCells)
+      baseHtml('[{"w": 1, "h": 1, "bpm": 60, "count": 2}]', okCells)
+    ],
+    [
+      '总和一致但单排 ROWS[r].count 与 CELLS 归属排数不一致',
+      baseHtml(
+        '[{"w": 1, "h": 1, "bpm": 60, "count": 1}, {"w": 1, "h": 1, "bpm": 60, "count": 1}]',
+        '[{"r": 0, "ni": 0, "p": ["1"], "pcs": [0], "x": 10, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": null}, {"r": 0, "ni": 1, "p": ["2"], "pcs": [2], "x": 20, "w": 5, "d": 1, "rest": 0, "harm": 0, "dot": "", "oct_shift": null}]',
+        '',
+        '',
+        '',
+        `["${VALID_PNG_B64}", "${VALID_PNG_B64}"]`
+      )
     ],
     [
       'pcs 越界 (>11)',
@@ -212,6 +266,22 @@ function createFollowEngine() {${extraJs}}
         '[{"r": 0, "ni": 0, "p": ["1"], "pcs": [0], "x": 10, "w": 5, "d": 1, "rest": "yes", "harm": 0, "dot": "", "oct_shift": null}]'
       )
     ],
+    [
+      '单张图片体积超出上限 (>4MB)',
+      baseHtml(okRows, okCells, '', '', '', `["${oversizedPngB64}"]`)
+    ],
+    [
+      'PNG 解压炸弹（10000x10000）',
+      baseHtml('[{"w": 10000, "h": 10000, "bpm": 60, "count": 1}]', okCells, '', '', '', `["${bombPngB64}"]`)
+    ],
+    [
+      'IMGS 像素与 ROWS.w/h 不一致',
+      baseHtml('[{"w": 2800, "h": 380, "bpm": 60, "count": 1}]', okCells)
+    ],
+    [
+      '损坏/伪造 PNG 头',
+      baseHtml(okRows, okCells, '', '', '', `["iVBOR${'A'.repeat(43)}"]`)
+    ],
     ['fetch 联网', baseHtml(okRows, okCells, '', '', 'fetch("https://evil.example");')],
     ['协议相对 script //', baseHtml(okRows, okCells, '<script src="//evil.example/a.js"></script>')],
     ['外链 img', baseHtml(okRows, okCells, '', '<img src="https://evil.example/pixel.png">')],
@@ -226,7 +296,7 @@ function createFollowEngine() {${extraJs}}
   }
 });
 
-test('A7 AndroidManifest 禁云备份、不申请 INTERNET、同时声明双音频权限与旋转防重建', () => {
+test('A7 AndroidManifest 与 file_paths.xml 遵守最小权限（禁云备份、无 INTERNET、收窄缓存路径）', () => {
   const manifest = readFileSync(
     resolve(APP_DIR, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
     'utf8'
@@ -237,23 +307,69 @@ test('A7 AndroidManifest 禁云备份、不申请 INTERNET、同时声明双音�
   assert.match(manifest, /android\.permission\.RECORD_AUDIO/);
   assert.match(manifest, /android\.permission\.MODIFY_AUDIO_SETTINGS/);
   assert.match(manifest, /android:configChanges="[^"]*orientation[^"]*screenSize/);
+
+  const filePaths = readFileSync(
+    resolve(APP_DIR, 'android', 'app', 'src', 'main', 'res', 'xml', 'file_paths.xml'),
+    'utf8'
+  );
+  assert.doesNotMatch(filePaths, /<external-path/);
+  assert.match(filePaths, /<cache-path[^>]*path="temp\/"/);
 });
 
-test('A8 MainActivity 配置离线拦截器、切后台停麦、防熄屏、媒体音量键、免手势播放、禁 file 访问与旋转重绘', () => {
+test('A8 MainActivity 离线拦截、权限弹窗期防误停麦、作用域常亮、动态版本号与原生单元测试完备', () => {
   const java = readFileSync(
     resolve(APP_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'deepguqin', 'app', 'MainActivity.java'),
     'utf8'
   );
   assert.match(java, /OfflineBridgeWebViewClient/);
+  assert.match(java, /OfflinePolicy\.isAllowedLocalUrl/);
   assert.match(java, /shouldInterceptRequest/);
-  assert.match(java, /onPause/);
-  assert.match(java, /__deepGuqinStopMic/);
-  assert.match(java, /FLAG_KEEP_SCREEN_ON/);
+  assert.match(java, /public void onStop\(\)/);
+  assert.match(java, /awaitingPermissionPrompt/);
+  assert.match(java, /OfflinePolicy\.shouldStopMicOnBackground/);
+  assert.doesNotMatch(java, /public void onPause\(\)/);
+  assert.match(java, /__deepGuqinNative/);
+  assert.match(java, /setKeepScreenOn/);
+  assert.match(java, /addFlags\(WindowManager\.LayoutParams\.FLAG_KEEP_SCREEN_ON\)/);
+  assert.match(java, /clearFlags\(WindowManager\.LayoutParams\.FLAG_KEEP_SCREEN_ON\)/);
   assert.match(java, /STREAM_MUSIC/);
   assert.match(java, /setMediaPlaybackRequiresUserGesture\(false\)/);
   assert.match(java, /setAllowFileAccess\(false\)/);
   assert.match(java, /onConfigurationChanged/);
   assert.match(java, /__deepGuqinRelayout/);
+
+  const policyJava = resolve(
+    APP_DIR,
+    'android',
+    'app',
+    'src',
+    'main',
+    'java',
+    'com',
+    'deepguqin',
+    'app',
+    'OfflinePolicy.java'
+  );
+  const policyTest = resolve(
+    APP_DIR,
+    'android',
+    'app',
+    'src',
+    'test',
+    'java',
+    'com',
+    'deepguqin',
+    'app',
+    'OfflinePolicyTest.java'
+  );
+  assert.ok(existsSync(policyJava), '缺少 OfflinePolicy.java');
+  assert.ok(existsSync(policyTest), '缺少 OfflinePolicyTest.java');
+
+  const appGradle = readFileSync(resolve(APP_DIR, 'android', 'app', 'build.gradle'), 'utf8');
+  assert.match(appGradle, /package\.json/);
+  assert.match(appGradle, /ANDROID_KEYSTORE_PATH/);
+  assert.match(appGradle, /versionCode appVersionCode/);
+  assert.match(appGradle, /versionName appVersionName/);
 });
 
 test('A9 Android 仪器测试断言真实包名 com.deepguqin.app 且无遗留模板测试包', () => {
@@ -285,7 +401,10 @@ test('A10 iOS 预留脚本、双端声学桥接、package.json 自动同步与 .
   assert.ok(existsSync(ktBridge));
   assert.ok(existsSync(swiftBridge));
   assert.doesNotMatch(readFileSync(ktBridge, 'utf8'), /const val SAMPLE_RATE = 44100/);
-  assert.doesNotMatch(readFileSync(swiftBridge, 'utf8'), /setPreferredSampleRate\(44100/);
+  const swiftText = readFileSync(swiftBridge, 'utf8');
+  assert.doesNotMatch(swiftText, /setPreferredSampleRate\(44100/);
+  assert.match(swiftText, /deepGuqinKeepScreenOn/);
+  assert.match(swiftText, /attachKeepScreenAwakeBridge/);
 
   const pkg = JSON.parse(readFileSync(resolve(APP_DIR, 'package.json'), 'utf8'));
   assert.match(pkg.scripts.test, /sync:web/);
@@ -295,6 +414,92 @@ test('A10 iOS 预留脚本、双端声学桥接、package.json 自动同步与 .
   assert.match(gi, /^app\/www\/score-importer\.js$/m);
   assert.match(gi, /^app\/www\/scores\/$/m);
   assert.match(gi, /^!app\/package-lock\.json$/m);
+});
+
+test('A11 configure-ios.mjs 自动接入声学插件、提升部署版本至 14.3+ 并保持幂等', () => {
+  const templateTar = resolve(APP_DIR, 'node_modules', '@capacitor', 'cli', 'assets', 'ios-pods-template.tar.gz');
+  assert.ok(existsSync(templateTar), '缺少 @capacitor/cli ios-pods-template.tar.gz');
+
+  const tmpIosDir = mkdtempSync(join(tmpdir(), 'deepguqin-ios-test-'));
+  try {
+    execFileSync(
+      'tar',
+      [
+        '-xzf',
+        templateTar,
+        '-C',
+        tmpIosDir,
+        'App/App/Info.plist',
+        'App/App/AppDelegate.swift',
+        'App/App.xcodeproj/project.pbxproj',
+        'App/Podfile'
+      ],
+      { stdio: 'pipe' }
+    );
+
+    const first = configureIosProject(tmpIosDir);
+    assert.equal(first.pluginCopied, true);
+    assert.equal(first.infoPlistUpdated, true);
+    assert.equal(first.pbxprojUpdated, true);
+    assert.equal(first.podfileUpdated, true);
+    assert.equal(first.appDelegateUpdated, true);
+
+    // 重复执行必须完全幂等
+    const second = configureIosProject(tmpIosDir);
+    assert.equal(second.pluginCopied, false);
+    assert.equal(second.infoPlistUpdated, false);
+    assert.equal(second.pbxprojUpdated, false);
+    assert.equal(second.podfileUpdated, false);
+    assert.equal(second.appDelegateUpdated, false);
+
+    assert.ok(existsSync(resolve(tmpIosDir, 'App', 'App', 'GuqinAudioSessionPlugin.swift')));
+
+    const infoPlist = readFileSync(resolve(tmpIosDir, 'App', 'App', 'Info.plist'), 'utf8');
+    assert.equal(infoPlist.match(/NSMicrophoneUsageDescription/g)?.length, 1);
+
+    const pbxproj = readFileSync(resolve(tmpIosDir, 'App', 'App.xcodeproj', 'project.pbxproj'), 'utf8');
+    assert.doesNotMatch(pbxproj, /IPHONEOS_DEPLOYMENT_TARGET = 13\.0;/);
+    assert.match(pbxproj, new RegExp(`IPHONEOS_DEPLOYMENT_TARGET = ${MIN_IOS_VERSION};`));
+    assert.equal(pbxproj.match(/GuqinAudioSessionPlugin\.swift in Sources \*\/ =/g)?.length, 1);
+    assert.equal(pbxproj.match(/GuqinAudioSessionPlugin\.swift \*\/ =/g)?.length, 1);
+
+    const podfile = readFileSync(resolve(tmpIosDir, 'App', 'Podfile'), 'utf8');
+    assert.match(podfile, new RegExp(`platform :ios, '${MIN_IOS_VERSION}'`));
+
+    const appDelegate = readFileSync(resolve(tmpIosDir, 'App', 'App', 'AppDelegate.swift'), 'utf8');
+    assert.equal(appDelegate.match(/configureMeasurementAudioSession\(\)/g)?.length, 2);
+    assert.equal(appDelegate.match(/attachKeepScreenAwakeBridge/g)?.length, 1);
+    assert.equal(appDelegate.match(/setKeepScreenAwake\(false\)/g)?.length, 1);
+  } finally {
+    rmSync(tmpIosDir, { recursive: true, force: true });
+  }
+});
+
+test('A12 CI 工作流收紧权限、将全部第三方 Action 固定到 Commit SHA 并移除 iOS 死分支', () => {
+  const workflows = [
+    '.github/workflows/ci.yml',
+    '.github/workflows/build-android.yml',
+    '.github/workflows/build-ios.yml'
+  ];
+  for (const rel of workflows) {
+    const content = readFileSync(resolve(REPO_ROOT, rel), 'utf8');
+    assert.match(content, /^permissions:\r?\n\s+contents:\s*read\b/m, `${rel} 缺少最小 permissions`);
+    const usesLines = content.match(/uses:\s*\S+/g) || [];
+    assert.ok(usesLines.length > 0, `${rel} 未找到 uses:`);
+    for (const line of usesLines) {
+      assert.match(line, /@[0-9a-f]{40}$/i, `${rel} 存在未固定到 40 位 SHA 的 action：${line}`);
+    }
+  }
+
+  const androidWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/build-android.yml'), 'utf8');
+  assert.match(androidWf, /testDebugUnitTest\s+assembleDebug/);
+
+  const iosWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/build-ios.yml'), 'utf8');
+  assert.doesNotMatch(iosWf, /macos-latest/);
+  assert.match(iosWf, /runs-on:\s*macos-26/);
+  assert.match(iosWf, /xcode-select/);
+  assert.doesNotMatch(iosWf, /if \[ ! -d "ios" \]/);
+  assert.match(iosWf, /npm run ios:add[\s\S]*npm run ios:configure[\s\S]*npm run ios:sync/);
 });
 
 if (!process.exitCode) {

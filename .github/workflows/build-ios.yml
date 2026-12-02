@@ -21,17 +21,25 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-ios-simulator:
     name: Sync Web Assets & Build iOS Simulator App
-    runs-on: macos-latest
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Select pinned Xcode version
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
           cache: "npm"
@@ -48,15 +56,16 @@ jobs:
           npm run sync:web
           npm test
 
-      - name: Generate / Sync iOS native project & configure Info.plist
+      - name: Generate iOS native project, configure audio/deployment target & sync Pods
         working-directory: app
         run: |
-          if [ ! -d "ios" ]; then
-            npm run ios:add
-          else
-            npm run ios:sync
-          fi
+          npm run ios:add
           npm run ios:configure
+          npm run ios:sync
+          test -f ios/App/App/GuqinAudioSessionPlugin.swift
+          grep -q "NSMicrophoneUsageDescription" ios/App/App/Info.plist
+          grep -q "IPHONEOS_DEPLOYMENT_TARGET = 14.3;" ios/App/App.xcodeproj/project.pbxproj
+          grep -q "GuqinAudioSessionPlugin.configureMeasurementAudioSession()" ios/App/App/AppDelegate.swift
 
       - name: Build universal iOS Simulator .app (unsigned, ready for Appetize.io)
         working-directory: app/ios/App
@@ -94,7 +103,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload iOS Simulator App artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: deepguqin-ios-simulator-app
           path: deepguqin-ios-simulator-app.zip

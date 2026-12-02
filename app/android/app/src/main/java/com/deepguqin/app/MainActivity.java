@@ -1,15 +1,18 @@
 package com.deepguqin.app;
 
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
@@ -18,12 +21,11 @@ import java.util.Collections;
 
 public class MainActivity extends BridgeActivity {
     private static final long RELAYOUT_DELAY_MS = 150L;
+    private boolean awaitingPermissionPrompt = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // 练琴时双手在琴上，保持屏幕常亮避免中途熄屏
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // 物理音量键始终控制媒体音量（点谱试听与木鱼节拍器）
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
 
@@ -36,13 +38,48 @@ public class MainActivity extends BridgeActivity {
                 // 允许跟谱页音频上下文与点谱试听顺畅播放，禁止本地 file:// 越权访问
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 settings.setAllowFileAccess(false);
+                // 仅在进入跟谱页时开启屏幕常亮，曲库列表保持正常息屏省电
+                webView.addJavascriptInterface(new DeepGuqinNativeBridge(), "__deepGuqinNative");
             }
         }
     }
 
     @Override
-    public void onPause() {
-        // 切后台时立即通知跟谱页停止麦克风拾音，保护隐私
+    @SuppressWarnings("deprecation")
+    public void startActivityForResult(Intent intent, int requestCode, @Nullable Bundle options) {
+        if (intent != null && OfflinePolicy.isPermissionRequestAction(intent.getAction())) {
+            awaitingPermissionPrompt = true;
+        }
+        super.startActivityForResult(intent, requestCode, options);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode,
+        @NonNull String[] permissions,
+        @NonNull int[] grantResults
+    ) {
+        awaitingPermissionPrompt = false;
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        awaitingPermissionPrompt = false;
+    }
+
+    @Override
+    public void onStop() {
+        // 系统录音权限弹窗仅触发 onPause，不会触发 onStop；
+        // 使用 onStop + awaitingPermissionPrompt 双重保护，防止首次授权期间误停麦克风。
+        if (OfflinePolicy.shouldStopMicOnBackground(awaitingPermissionPrompt, isChangingConfigurations())) {
+            stopWebMic();
+        }
+        super.onStop();
+    }
+
+    private void stopWebMic() {
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
             webView.evaluateJavascript(
@@ -51,7 +88,14 @@ public class MainActivity extends BridgeActivity {
                 null
             );
         }
-        super.onPause();
+    }
+
+    private void applyKeepScreenOn(boolean enabled) {
+        if (enabled) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     @Override
@@ -65,6 +109,13 @@ public class MainActivity extends BridgeActivity {
                     + " else if (typeof drawLens === 'function') { drawLens(); }",
                 null
             ), RELAYOUT_DELAY_MS);
+        }
+    }
+
+    private final class DeepGuqinNativeBridge {
+        @JavascriptInterface
+        public void setKeepScreenOn(boolean enabled) {
+            runOnUiThread(() -> applyKeepScreenOn(enabled));
         }
     }
 
@@ -83,19 +134,8 @@ public class MainActivity extends BridgeActivity {
         }
 
         private boolean isAllowedLocalUri(Uri uri) {
-            if (uri == null) {
-                return false;
-            }
-            String scheme = uri.getScheme();
-            if (scheme == null) {
-                return false;
-            }
-            if ("data".equalsIgnoreCase(scheme)
-                || "blob".equalsIgnoreCase(scheme)
-                || "about".equalsIgnoreCase(scheme)) {
-                return true;
-            }
-            return localScheme.equalsIgnoreCase(scheme) && localHost.equalsIgnoreCase(uri.getHost());
+            return uri != null
+                && OfflinePolicy.isAllowedLocalUrl(uri.getScheme(), uri.getHost(), localScheme, localHost);
         }
 
         @Override

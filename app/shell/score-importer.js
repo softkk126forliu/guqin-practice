@@ -11,6 +11,10 @@
 export const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 export const MAX_ROW_COUNT = 200;
 export const MAX_CELL_COUNT = 10000;
+export const MAX_SINGLE_IMAGE_BYTES = 4 * 1024 * 1024;
+export const MAX_IMAGE_WIDTH = 8192;
+export const MAX_IMAGE_HEIGHT = 4096;
+export const MAX_IMAGE_PIXELS = 16_000_000;
 
 export const OFFLINE_VIOLATION_PATTERNS = [
   { label: '外部 http/https 资源引用', pattern: /\b(?:src|href|action|poster)\s*=\s*["']\s*https?:\/\//i },
@@ -102,7 +106,98 @@ function isOctShiftInt(v) {
   return Number.isInteger(v) && v >= -3 && v <= 3;
 }
 
-function sanitizeImageList(imgs) {
+function estimateBase64Bytes(b64) {
+  const padding = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+  return Math.floor((b64.length * 3) / 4) - padding;
+}
+
+function decodeBase64Bytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function parsePngDimensions(b64) {
+  if (b64.length < 32) {
+    throw new Error('PNG 头部过短，无法读取尺寸');
+  }
+  const bytes = decodeBase64Bytes(b64.slice(0, 32));
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  for (let i = 0; i < sig.length; i++) {
+    if (bytes[i] !== sig[i]) {
+      throw new Error('PNG 文件头签名不合法');
+    }
+  }
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
+    throw new Error('PNG 缺少 IHDR 头块');
+  }
+  const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  return { width, height };
+}
+
+function parseJpegDimensions(b64) {
+  const bytes = decodeBase64Bytes(b64);
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    throw new Error('JPEG 文件头签名不合法');
+  }
+  let offset = 2;
+  while (offset + 1 < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      throw new Error('JPEG 标记结构损坏');
+    }
+    while (offset < bytes.length && bytes[offset] === 0xff) {
+      offset += 1;
+    }
+    if (offset >= bytes.length) {
+      break;
+    }
+    const marker = bytes[offset++];
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    if (marker === 0xd9 || marker === 0xda) {
+      break;
+    }
+    if (offset + 1 >= bytes.length) {
+      break;
+    }
+    const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+    if (segLen < 2 || offset + segLen > bytes.length) {
+      throw new Error('JPEG 段长度越界');
+    }
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof) {
+      if (segLen < 7) {
+        throw new Error('JPEG SOF 段长度不合法');
+      }
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      return { width, height };
+    }
+    offset += segLen;
+  }
+  throw new Error('JPEG 缺少有效帧头 (SOF) 尺寸信息');
+}
+
+function parseImageDimensions(b64) {
+  if (b64.startsWith('iVBOR')) {
+    return parsePngDimensions(b64);
+  }
+  if (b64.startsWith('/9j/')) {
+    return parseJpegDimensions(b64);
+  }
+  throw new Error('仅允许 PNG 或 JPEG 内联排图');
+}
+
+function sanitizeImageList(imgs, rows) {
   if (!Array.isArray(imgs) || imgs.length === 0 || imgs.length > MAX_ROW_COUNT) {
     throw new Error(`IMGS 排图数量不合法（需 1~${MAX_ROW_COUNT} 排）`);
   }
@@ -116,6 +211,26 @@ function sanitizeImageList(imgs) {
     if (!item.startsWith('iVBOR') && !item.startsWith('/9j/')) {
       throw new Error(`IMGS[${idx}] 仅允许 PNG 或 JPEG 内联排图`);
     }
+    const decodedBytes = estimateBase64Bytes(item);
+    if (decodedBytes <= 0 || decodedBytes > MAX_SINGLE_IMAGE_BYTES) {
+      throw new Error(`IMGS[${idx}] 单张图片体积超出上限 (${MAX_SINGLE_IMAGE_BYTES} 字节)`);
+    }
+    const { width, height } = parseImageDimensions(item);
+    if (
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_IMAGE_WIDTH ||
+      height > MAX_IMAGE_HEIGHT ||
+      width * height > MAX_IMAGE_PIXELS
+    ) {
+      throw new Error(`IMGS[${idx}] 图片尺寸 (${width}x${height}) 超出安全上限`);
+    }
+    const row = rows && rows[idx];
+    if (row && (width !== Math.round(row.w) || height !== Math.round(row.h))) {
+      throw new Error(
+        `IMGS[${idx}] 实际像素 (${width}x${height}) 与 ROWS[${idx}] (${row.w}x${row.h}) 不一致`
+      );
+    }
     return item;
   });
 }
@@ -128,8 +243,16 @@ function sanitizeRows(rows, expectedLen) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) {
       throw new Error(`ROWS[${idx}] 格式错误`);
     }
-    if (!isFiniteNumber(row.w) || row.w <= 0 || !isFiniteNumber(row.h) || row.h <= 0) {
-      throw new Error(`ROWS[${idx}] 宽高必须为正数`);
+    if (
+      !isFiniteNumber(row.w) ||
+      row.w <= 0 ||
+      row.w > MAX_IMAGE_WIDTH ||
+      !isFiniteNumber(row.h) ||
+      row.h <= 0 ||
+      row.h > MAX_IMAGE_HEIGHT ||
+      row.w * row.h > MAX_IMAGE_PIXELS
+    ) {
+      throw new Error(`ROWS[${idx}] 宽高超出合理范围`);
     }
     if (!isFiniteNumber(row.bpm) || row.bpm < 10 || row.bpm > 300) {
       throw new Error(`ROWS[${idx}] bpm 超出合理范围 (10~300)`);
@@ -256,14 +379,15 @@ function sanitizeCells(cells, rows) {
 }
 
 function cleanPlainText(raw, maxLen) {
+  // 安全约定：仅剥离标签与常见空白/引号实体，禁止反转义 &lt;/&gt; 并清除残留尖括号，
+  // 且消费端必须始终通过 textContent 写入（不得改用 innerHTML）。
   return String(raw || '')
     .replace(/<[^>]*>/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
+    .replace(/[<>]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
@@ -323,8 +447,11 @@ export function extractScorePackage(htmlText, fileName = '') {
   const rawRows = extractJsonArrayConst(htmlText, 'ROWS');
   const rawCells = extractJsonArrayConst(htmlText, 'CELLS');
 
-  const imgs = sanitizeImageList(rawImgs);
-  const rows = sanitizeRows(rawRows, imgs.length);
+  if (!Array.isArray(rawImgs) || rawImgs.length === 0 || rawImgs.length > MAX_ROW_COUNT) {
+    throw new Error(`IMGS 排图数量不合法（需 1~${MAX_ROW_COUNT} 排）`);
+  }
+  const rows = sanitizeRows(rawRows, rawImgs.length);
+  const imgs = sanitizeImageList(rawImgs, rows);
   const cells = sanitizeCells(rawCells, rows);
   const meta = extractMetadata(htmlText, fileName, rows.length, cells.length);
 

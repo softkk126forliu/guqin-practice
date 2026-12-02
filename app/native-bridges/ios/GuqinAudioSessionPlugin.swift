@@ -1,8 +1,22 @@
 import Foundation
 import AVFoundation
 import UIKit
+import WebKit
 
-/// iOS / iPadOS 古琴无损拾音与练琴会话配置（后期在 macOS + Xcode 阶段接入 AppDelegate）。
+private final class KeepScreenAwakeHandler: NSObject, WKScriptMessageHandler {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        if let enabled = message.body as? Bool {
+            GuqinAudioSessionPlugin.setKeepScreenAwake(enabled)
+        } else if let num = message.body as? NSNumber {
+            GuqinAudioSessionPlugin.setKeepScreenAwake(num.boolValue)
+        }
+    }
+}
+
+/// iOS / iPadOS 古琴无损拾音与练琴会话配置（由 `npm run ios:configure` 自动接入 Xcode 与 AppDelegate）。
 ///
 /// 作用：
 /// 1. 启用 `.measurement` 测量模式，关闭系统语音通话级 AEC/AGC/NS 滤波，保护古琴泛音与长余音。
@@ -30,10 +44,22 @@ public class GuqinAudioSessionPlugin: NSObject {
         }
     }
 
+    private static let keepScreenAwakeMessageName = "deepGuqinKeepScreenOn"
+    private static let keepScreenAwakeHandler = KeepScreenAwakeHandler()
+
     /// 练琴期间保持屏幕常亮（双手在琴上时防止自动熄屏）。
     @objc public static func setKeepScreenAwake(_ enabled: Bool) {
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = enabled
         }
+    }
+
+    /// 幂等挂载 WKWebView 屏幕常亮桥接，供前端仅在打开跟谱页时开启常亮。
+    @objc public static func attachKeepScreenAwakeBridge(to webView: WKWebView?) {
+        guard let controller = webView?.configuration.userContentController else {
+            return
+        }
+        controller.removeScriptMessageHandler(forName: keepScreenAwakeMessageName)
+        controller.add(keepScreenAwakeHandler, name: keepScreenAwakeMessageName)
     }
 }

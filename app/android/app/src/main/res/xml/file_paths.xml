@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 应用为纯离线单曲谱工具，不对外分享外部存储文件；仅保留极窄私有缓存子目录 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <cache-path name="temp_cache" path="temp/" />
 </paths>
