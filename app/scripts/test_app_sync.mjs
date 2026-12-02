@@ -493,6 +493,8 @@ test('A12 CI 工作流收紧权限、将全部第三方 Action 固定到 Commit 
 
   const androidWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/build-android.yml'), 'utf8');
   assert.match(androidWf, /testDebugUnitTest\s+assembleDebug/);
+  assert.match(androidWf, /python -B -m unittest discover -s program\/脚本\/upload_tool/);
+  assert.match(androidWf, /Debug 签名/);
 
   const iosWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/build-ios.yml'), 'utf8');
   assert.doesNotMatch(iosWf, /macos-latest/);
@@ -500,6 +502,14 @@ test('A12 CI 工作流收紧权限、将全部第三方 Action 固定到 Commit 
   assert.match(iosWf, /xcode-select/);
   assert.doesNotMatch(iosWf, /if \[ ! -d "ios" \]/);
   assert.match(iosWf, /npm run ios:add[\s\S]*npm run ios:configure[\s\S]*npm run ios:sync/);
+
+  for (const [label, wf] of [['build-android.yml', androidWf], ['build-ios.yml', iosWf]]) {
+    assert.match(wf, /"program\/脚本\/\*\*"/, `${label} paths 应包含 program/脚本/**`);
+    assert.match(wf, /"program\/模板\/\*\*"/, `${label} paths 应包含 program/模板/**`);
+    assert.match(wf, /"program\/\.agents\/skills\/guqin-score-page\/\*\*"/, `${label} paths 应包含 guqin-score-page/**`);
+    assert.match(wf, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/, `${label} 应仅对 pull_request 取消并发`);
+    assert.doesNotMatch(wf, /cancel-in-progress:\s*true/, `${label} 不得无条件取消 main push 构建`);
+  }
 });
 
 if (!process.exitCode) {

@@ -7,19 +7,23 @@ on:
       - main
     paths:
       - "app/**"
-      - "program/模板/页面变体-Gemini-4-Neon-对谱精简版.html"
+      - "program/脚本/**"
+      - "program/模板/**"
+      - "program/.agents/skills/guqin-score-page/**"
       - ".github/workflows/build-ios.yml"
   pull_request:
     branches:
       - main
     paths:
       - "app/**"
-      - "program/模板/页面变体-Gemini-4-Neon-对谱精简版.html"
+      - "program/脚本/**"
+      - "program/模板/**"
+      - "program/.agents/skills/guqin-score-page/**"
       - ".github/workflows/build-ios.yml"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -100,6 +104,7 @@ jobs:
             echo "- **Size**: \`$SIZE\`"
             echo "- **SHA-256**: \`$SHA\`"
             echo "- **Usage**: Upload the zip directly to Appetize.io (no unzip needed) to test on a virtual iPhone."
+            echo "- **Scope**: Simulator build only: UI/library/import verification; microphone & audio routing require physical iPhone/iPad testing."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload iOS Simulator App artifact
