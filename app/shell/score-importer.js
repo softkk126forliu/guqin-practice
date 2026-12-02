@@ -12,9 +12,11 @@ export const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 export const MAX_ROW_COUNT = 200;
 export const MAX_CELL_COUNT = 10000;
 export const MAX_SINGLE_IMAGE_BYTES = 4 * 1024 * 1024;
+export const MAX_TOTAL_IMAGE_BYTES = 16 * 1024 * 1024;
 export const MAX_IMAGE_WIDTH = 8192;
 export const MAX_IMAGE_HEIGHT = 4096;
 export const MAX_IMAGE_PIXELS = 16_000_000;
+export const MAX_TOTAL_IMAGE_PIXELS = 80_000_000;
 
 export const OFFLINE_VIOLATION_PATTERNS = [
   { label: '外部 http/https 资源引用', pattern: /\b(?:src|href|action|poster)\s*=\s*["']\s*https?:\/\//i },
@@ -201,6 +203,8 @@ function sanitizeImageList(imgs, rows) {
   if (!Array.isArray(imgs) || imgs.length === 0 || imgs.length > MAX_ROW_COUNT) {
     throw new Error(`IMGS 排图数量不合法（需 1~${MAX_ROW_COUNT} 排）`);
   }
+  let totalBytes = 0;
+  let totalPixels = 0;
   return imgs.map((item, idx) => {
     if (typeof item !== 'string' || item.length < 32) {
       throw new Error(`IMGS[${idx}] 不是有效图片数据`);
@@ -215,15 +219,24 @@ function sanitizeImageList(imgs, rows) {
     if (decodedBytes <= 0 || decodedBytes > MAX_SINGLE_IMAGE_BYTES) {
       throw new Error(`IMGS[${idx}] 单张图片体积超出上限 (${MAX_SINGLE_IMAGE_BYTES} 字节)`);
     }
+    totalBytes += decodedBytes;
+    if (totalBytes > MAX_TOTAL_IMAGE_BYTES) {
+      throw new Error(`IMGS 所有排图总体积超出安全上限 (${MAX_TOTAL_IMAGE_BYTES} 字节)`);
+    }
     const { width, height } = parseImageDimensions(item);
+    const pixels = width * height;
     if (
       width <= 0 ||
       height <= 0 ||
       width > MAX_IMAGE_WIDTH ||
       height > MAX_IMAGE_HEIGHT ||
-      width * height > MAX_IMAGE_PIXELS
+      pixels > MAX_IMAGE_PIXELS
     ) {
       throw new Error(`IMGS[${idx}] 图片尺寸 (${width}x${height}) 超出安全上限`);
+    }
+    totalPixels += pixels;
+    if (totalPixels > MAX_TOTAL_IMAGE_PIXELS) {
+      throw new Error(`IMGS 所有排图累计像素超出安全上限 (${MAX_TOTAL_IMAGE_PIXELS})`);
     }
     const row = rows && rows[idx];
     if (row && (width !== Math.round(row.w) || height !== Math.round(row.h))) {
@@ -239,6 +252,7 @@ function sanitizeRows(rows, expectedLen) {
   if (!Array.isArray(rows) || rows.length !== expectedLen) {
     throw new Error('ROWS 与 IMGS 排数不一致');
   }
+  let totalPixels = 0;
   return rows.map((row, idx) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) {
       throw new Error(`ROWS[${idx}] 格式错误`);
@@ -253,6 +267,10 @@ function sanitizeRows(rows, expectedLen) {
       row.w * row.h > MAX_IMAGE_PIXELS
     ) {
       throw new Error(`ROWS[${idx}] 宽高超出合理范围`);
+    }
+    totalPixels += row.w * row.h;
+    if (totalPixels > MAX_TOTAL_IMAGE_PIXELS) {
+      throw new Error(`ROWS 累计像素超出安全上限 (${MAX_TOTAL_IMAGE_PIXELS})`);
     }
     if (!isFiniteNumber(row.bpm) || row.bpm < 10 || row.bpm > 300) {
       throw new Error(`ROWS[${idx}] bpm 超出合理范围 (10~300)`);
@@ -433,6 +451,9 @@ export function extractTitle(htmlText, fileName = '') {
 export function extractScorePackage(htmlText, fileName = '') {
   if (typeof htmlText !== 'string' || htmlText.length === 0) {
     throw new Error('文件内容为空');
+  }
+  if (htmlText.length > MAX_IMPORT_BYTES) {
+    throw new Error(`文件超过 ${MAX_IMPORT_BYTES} 字节上限，拒绝解析`);
   }
   if (!/<html[\s>]/i.test(htmlText) || !/\bcreateFollowEngine\s*\(/.test(htmlText)) {
     throw new Error('不是受支持的古琴跟谱页（缺少 createFollowEngine 跟谱结构）');

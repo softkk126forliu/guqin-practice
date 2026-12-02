@@ -5,7 +5,7 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 /**
- * 验证原生离线守门员 URL 白名单与权限弹窗期后台停麦判定逻辑。
+ * 验证原生离线守门员 URL 白名单与切后台停麦判定逻辑。
  */
 public class OfflinePolicyTest {
 
@@ -32,14 +32,8 @@ public class OfflinePolicyTest {
     }
 
     @Test
-    public void detectsPermissionPromptAndPreventsPrematureMicStop() {
-        assertTrue(OfflinePolicy.isPermissionRequestAction("android.content.pm.action.REQUEST_PERMISSIONS"));
-        assertFalse(OfflinePolicy.isPermissionRequestAction(null));
-        assertFalse(OfflinePolicy.isPermissionRequestAction("android.intent.action.VIEW"));
-
-        assertTrue(OfflinePolicy.shouldStopMicOnBackground(false, false));
-        assertFalse(OfflinePolicy.shouldStopMicOnBackground(true, false));
-        assertFalse(OfflinePolicy.shouldStopMicOnBackground(false, true));
-        assertFalse(OfflinePolicy.shouldStopMicOnBackground(true, true));
+    public void stopsMicOnlyOnRealBackgroundNotConfigChanges() {
+        assertTrue(OfflinePolicy.shouldStopMicOnBackground(false));
+        assertFalse(OfflinePolicy.shouldStopMicOnBackground(true));
     }
 }

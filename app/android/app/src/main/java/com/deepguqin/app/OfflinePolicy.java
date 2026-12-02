@@ -3,11 +3,9 @@ package com.deepguqin.app;
 import java.util.Locale;
 
 /**
- * 纯 Java 离线放行与前台/权限弹窗判定策略（不依赖 Android Framework，供主机 JVM 单元测试直接校验）。
+ * 纯 Java 离线放行与切后台停麦判定策略（不依赖 Android Framework，供主机 JVM 单元测试直接校验）。
  */
 final class OfflinePolicy {
-    static final String ACTION_REQUEST_PERMISSIONS = "android.content.pm.action.REQUEST_PERMISSIONS";
-
     private OfflinePolicy() {}
 
     /**
@@ -28,16 +26,9 @@ final class OfflinePolicy {
     }
 
     /**
-     * 判断即将拉起的是否为系统运行时权限申请弹窗，避免授权瞬间误停麦克风。
+     * 仅在非横竖屏配置变更重建时，于 onStop 切后台阶段释放麦克风。
      */
-    static boolean isPermissionRequestAction(String action) {
-        return ACTION_REQUEST_PERMISSIONS.equals(action);
-    }
-
-    /**
-     * 仅在非权限弹窗且非横竖屏重建时，于切后台阶段释放麦克风。
-     */
-    static boolean shouldStopMicOnBackground(boolean awaitingPermissionPrompt, boolean changingConfigurations) {
-        return !awaitingPermissionPrompt && !changingConfigurations;
+    static boolean shouldStopMicOnBackground(boolean changingConfigurations) {
+        return !changingConfigurations;
     }
 }

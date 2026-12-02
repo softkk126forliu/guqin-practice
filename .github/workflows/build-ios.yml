@@ -39,7 +39,15 @@ jobs:
 
       - name: Select pinned Xcode version
         run: |
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          echo "Installed Xcode bundles:"
+          ls -1 /Applications | grep -i "^Xcode" || true
+          XCODE_APP="/Applications/Xcode_26.6.app"
+          if [ ! -d "$XCODE_APP" ]; then
+            echo "::error::未找到固定版本的 $XCODE_APP，当前默认 Xcode 版本："
+            xcodebuild -version || true
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
 
       - name: Setup Node.js 20

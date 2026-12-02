@@ -10,8 +10,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configureIosProject, MIN_IOS_VERSION } from './configure-ios.mjs';
 import {
+  configureIosProject,
+  MIN_IOS_VERSION,
+  patchAppDelegate,
+  patchPbxproj
+} from './configure-ios.mjs';
+import {
+  MAX_IMPORT_BYTES,
   MAX_SINGLE_IMAGE_BYTES,
   checkOfflineSafe,
   extractScorePackage
@@ -187,7 +193,30 @@ function createFollowEngine() {${extraJs}}
   bombBuf.writeUInt32BE(10000, 20);
   const bombPngB64 = bombBuf.toString('base64');
 
+  // 构造单张合法但累计总体积超限（5 × 3.4MB = 17MB > 16MB，总 HTML < 25MB）
+  const nearLimitBuf = Buffer.alloc(3_400_000);
+  validPngBuf.copy(nearLimitBuf);
+  const nearLimitB64 = nearLimitBuf.toString('base64');
+  const fiveRowsJson = JSON.stringify(
+    Array.from({ length: 5 }, (_, i) => ({ w: 1, h: 1, bpm: 60, count: i === 0 ? 1 : 0 }))
+  );
+  const fiveImgsJson = JSON.stringify(Array.from({ length: 5 }, () => nearLimitB64));
+
+  // 构造单张合法但累计像素超限（6 × 4000×3500 = 84M > 80M）
+  const bigValidBuf = Buffer.from(VALID_PNG_B64, 'base64');
+  bigValidBuf.writeUInt32BE(4000, 16);
+  bigValidBuf.writeUInt32BE(3500, 20);
+  const bigValidB64 = bigValidBuf.toString('base64');
+  const sixPixelRowsJson = JSON.stringify(
+    Array.from({ length: 6 }, (_, i) => ({ w: 4000, h: 3500, bpm: 60, count: i === 0 ? 1 : 0 }))
+  );
+  const sixPixelImgsJson = JSON.stringify(Array.from({ length: 6 }, () => bigValidB64));
+
   const maliciousCases = [
+    [
+      '输入文本超过 MAX_IMPORT_BYTES (25MB)',
+      'x'.repeat(MAX_IMPORT_BYTES + 16)
+    ],
     [
       '拆分标签 XSS：p=["<svg ", "onload=alert()>"]',
       baseHtml(
@@ -271,6 +300,14 @@ function createFollowEngine() {${extraJs}}
       baseHtml(okRows, okCells, '', '', '', `["${oversizedPngB64}"]`)
     ],
     [
+      '所有排图累计体积超出上限 (>16MB)',
+      baseHtml(fiveRowsJson, okCells, '', '', '', fiveImgsJson)
+    ],
+    [
+      '所有排图累计像素超出上限 (>80M)',
+      baseHtml(sixPixelRowsJson, okCells, '', '', '', sixPixelImgsJson)
+    ],
+    [
       'PNG 解压炸弹（10000x10000）',
       baseHtml('[{"w": 10000, "h": 10000, "bpm": 60, "count": 1}]', okCells, '', '', '', `["${bombPngB64}"]`)
     ],
@@ -316,7 +353,7 @@ test('A7 AndroidManifest 与 file_paths.xml 遵守最小权限（禁云备份、
   assert.match(filePaths, /<cache-path[^>]*path="temp\/"/);
 });
 
-test('A8 MainActivity 离线拦截、权限弹窗期防误停麦、作用域常亮、动态版本号与原生单元测试完备', () => {
+test('A8 MainActivity 离线拦截、onStop 停麦、作用域常亮桥接、versionCode 校验与原生单元测试完备', () => {
   const java = readFileSync(
     resolve(APP_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'deepguqin', 'app', 'MainActivity.java'),
     'utf8'
@@ -325,10 +362,11 @@ test('A8 MainActivity 离线拦截、权限弹窗期防误停麦、作用域常�
   assert.match(java, /OfflinePolicy\.isAllowedLocalUrl/);
   assert.match(java, /shouldInterceptRequest/);
   assert.match(java, /public void onStop\(\)/);
-  assert.match(java, /awaitingPermissionPrompt/);
-  assert.match(java, /OfflinePolicy\.shouldStopMicOnBackground/);
+  assert.match(java, /OfflinePolicy\.shouldStopMicOnBackground\(isChangingConfigurations\(\)\)/);
   assert.doesNotMatch(java, /public void onPause\(\)/);
+  assert.doesNotMatch(java, /startActivityForResult/);
   assert.match(java, /__deepGuqinNative/);
+  assert.match(java, /仅暴露\s*setKeepScreenOn/);
   assert.match(java, /setKeepScreenOn/);
   assert.match(java, /addFlags\(WindowManager\.LayoutParams\.FLAG_KEEP_SCREEN_ON\)/);
   assert.match(java, /clearFlags\(WindowManager\.LayoutParams\.FLAG_KEEP_SCREEN_ON\)/);
@@ -367,6 +405,8 @@ test('A8 MainActivity 离线拦截、权限弹窗期防误停麦、作用域常�
 
   const appGradle = readFileSync(resolve(APP_DIR, 'android', 'app', 'build.gradle'), 'utf8');
   assert.match(appGradle, /package\.json/);
+  assert.match(appGradle, /vMinor > 99 \|\| vPatch > 99/);
+  assert.match(appGradle, /GradleException/);
   assert.match(appGradle, /ANDROID_KEYSTORE_PATH/);
   assert.match(appGradle, /versionCode appVersionCode/);
   assert.match(appGradle, /versionName appVersionName/);
@@ -408,6 +448,10 @@ test('A10 iOS 预留脚本、双端声学桥接、package.json 自动同步与 .
 
   const pkg = JSON.parse(readFileSync(resolve(APP_DIR, 'package.json'), 'utf8'));
   assert.match(pkg.scripts.test, /sync:web/);
+  for (const capPkg of ['@capacitor/core', '@capacitor/android', '@capacitor/ios']) {
+    assert.match(pkg.dependencies[capPkg], /^\d+\.\d+\.\d+$/, `${capPkg} 应精确锁定版本`);
+  }
+  assert.match(pkg.devDependencies['@capacitor/cli'], /^\d+\.\d+\.\d+$/, '@capacitor/cli 应精确锁定版本');
 
   const gi = readFileSync(resolve(REPO_ROOT, '.gitignore'), 'utf8');
   assert.match(gi, /^app\/www\/index\.html$/m);
@@ -473,9 +517,12 @@ test('A11 configure-ios.mjs 自动接入声学插件、提升部署版本至 14.
   } finally {
     rmSync(tmpIosDir, { recursive: true, force: true });
   }
+
+  assert.throws(() => patchPbxproj('invalid pbxproj'), /未能定位 project\.pbxproj 锚点/);
+  assert.throws(() => patchAppDelegate('class AppDelegate {}'), /未能匹配 AppDelegate\.swift/);
 });
 
-test('A12 CI 工作流收紧权限、将全部第三方 Action 固定到 Commit SHA 并移除 iOS 死分支', () => {
+test('A12 CI 工作流收紧权限、将全部第三方 Action 固定到 Commit SHA 并对齐缓存与发布校验', () => {
   const workflows = [
     '.github/workflows/ci.yml',
     '.github/workflows/build-android.yml',
@@ -491,14 +538,23 @@ test('A12 CI 工作流收紧权限、将全部第三方 Action 固定到 Commit 
     }
   }
 
+  const ciWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(ciWf, /cache:\s*['"]pip['"]/);
+  assert.match(ciWf, /cache-dependency-path:\s*['"]program\/脚本\/upload_tool\/requirements\.txt['"]/);
+
   const androidWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/build-android.yml'), 'utf8');
   assert.match(androidWf, /testDebugUnitTest\s+assembleDebug/);
+  assert.match(androidWf, /if:\s*github\.event_name != 'pull_request'/);
+  assert.match(androidWf, /cache:\s*"pip"/);
   assert.match(androidWf, /python -B -m unittest discover -s program\/脚本\/upload_tool/);
   assert.match(androidWf, /Debug 签名/);
+  assert.match(androidWf, /build-android-release:/);
+  assert.match(androidWf, /assembleRelease/);
 
   const iosWf = readFileSync(resolve(REPO_ROOT, '.github/workflows/build-ios.yml'), 'utf8');
   assert.doesNotMatch(iosWf, /macos-latest/);
   assert.match(iosWf, /runs-on:\s*macos-26/);
+  assert.match(iosWf, /ls -1 \/Applications \| grep -i "\^Xcode"/);
   assert.match(iosWf, /xcode-select/);
   assert.doesNotMatch(iosWf, /if \[ ! -d "ios" \]/);
   assert.match(iosWf, /npm run ios:add[\s\S]*npm run ios:configure[\s\S]*npm run ios:sync/);

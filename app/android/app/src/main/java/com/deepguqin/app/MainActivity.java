@@ -1,6 +1,5 @@
 package com.deepguqin.app;
 
-import android.content.Intent;
 import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -12,7 +11,6 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
@@ -21,7 +19,6 @@ import java.util.Collections;
 
 public class MainActivity extends BridgeActivity {
     private static final long RELAYOUT_DELAY_MS = 150L;
-    private boolean awaitingPermissionPrompt = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -38,42 +35,19 @@ public class MainActivity extends BridgeActivity {
                 // 允许跟谱页音频上下文与点谱试听顺畅播放，禁止本地 file:// 越权访问
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 settings.setAllowFileAccess(false);
-                // 仅在进入跟谱页时开启屏幕常亮，曲库列表保持正常息屏省电
+                // 安全边界说明：addJavascriptInterface 对 WebView 内所有 frame 可见。
+                // 当前外部导航已被 OfflineBridgeWebViewClient 封死、导入曲谱仅提取纯 JSON 数据，
+                // 且该桥故意仅暴露 setKeepScreenOn(boolean)；后续若新增任何方法，必须重新评估隔离边界。
                 webView.addJavascriptInterface(new DeepGuqinNativeBridge(), "__deepGuqinNative");
             }
         }
     }
 
     @Override
-    @SuppressWarnings("deprecation")
-    public void startActivityForResult(Intent intent, int requestCode, @Nullable Bundle options) {
-        if (intent != null && OfflinePolicy.isPermissionRequestAction(intent.getAction())) {
-            awaitingPermissionPrompt = true;
-        }
-        super.startActivityForResult(intent, requestCode, options);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(
-        int requestCode,
-        @NonNull String[] permissions,
-        @NonNull int[] grantResults
-    ) {
-        awaitingPermissionPrompt = false;
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-    }
-
-    @Override
-    public void onResume() {
-        super.onResume();
-        awaitingPermissionPrompt = false;
-    }
-
-    @Override
     public void onStop() {
-        // 系统录音权限弹窗仅触发 onPause，不会触发 onStop；
-        // 使用 onStop + awaitingPermissionPrompt 双重保护，防止首次授权期间误停麦克风。
-        if (OfflinePolicy.shouldStopMicOnBackground(awaitingPermissionPrompt, isChangingConfigurations())) {
+        // 系统半透明录音权限弹窗仅触发 onPause()，不会触发 onStop()；
+        // 因此将切后台停麦放在 onStop()，既避免首次授权期间误停麦克风，又能在真正切后台/熄屏时释放录音设备。
+        if (OfflinePolicy.shouldStopMicOnBackground(isChangingConfigurations())) {
             stopWebMic();
         }
         super.onStop();
@@ -112,6 +86,9 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /**
+     * 仅暴露单一屏幕常亮开关给前端外壳；新增方法前必须复核 WebView frame 安全隔离。
+     */
     private final class DeepGuqinNativeBridge {
         @JavascriptInterface
         public void setKeepScreenOn(boolean enabled) {

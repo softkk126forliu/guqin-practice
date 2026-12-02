@@ -6,9 +6,16 @@ def appPackageFile = file('../../package.json')
 def appPackageJson = appPackageFile.exists() ? new JsonSlurper().parse(appPackageFile) : [version: '0.1.0']
 def appVersionName = (appPackageJson?.version ?: '0.1.0').toString()
 def semverMatcher = (appVersionName =~ /^(\d+)\.(\d+)\.(\d+)/)
-def computedVersionCode = semverMatcher.find()
-    ? (semverMatcher.group(1).toInteger() * 10000 + semverMatcher.group(2).toInteger() * 100 + semverMatcher.group(3).toInteger())
-    : 1
+def computedVersionCode = 1
+if (semverMatcher.find()) {
+    def vMajor = semverMatcher.group(1).toInteger()
+    def vMinor = semverMatcher.group(2).toInteger()
+    def vPatch = semverMatcher.group(3).toInteger()
+    if (vMinor > 99 || vPatch > 99) {
+        throw new GradleException("app/package.json version (${appVersionName}) 要求 minor 与 patch 均 <= 99，避免 versionCode 碰撞")
+    }
+    computedVersionCode = vMajor * 10000 + vMinor * 100 + vPatch
+}
 def rawVersionCode = project.findProperty('VERSION_CODE') ?: System.getenv('ANDROID_VERSION_CODE')
 def appVersionCode = (rawVersionCode && rawVersionCode.toString().isInteger())
     ? rawVersionCode.toString().toInteger()
