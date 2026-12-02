@@ -127,6 +127,28 @@ function buildTrustedPlayerHtml(hardenedScoreHtml) {
     'const CELLS = __SCORE_DATA__.cells;'
   ].join('\n');
 
+  const imageOnloadRe =
+    /im\.onload = \(\) => \{ if \(CELLS\[idx\] && CELLS\[idx\]\.r === ri\) drawLens\(\); \};/;
+  if (!imageOnloadRe.test(playerHtml)) {
+    throw new Error('无法在源跟谱页中定位 im.onload 渲染钩子');
+  }
+
+  playerHtml = playerHtml.replace(
+    imageOnloadRe,
+    [
+      'im.onload = () => {',
+      '    const rowMeta = ROWS[ri];',
+      '    const nw = im.naturalWidth || 0;',
+      '    const nh = im.naturalHeight || 0;',
+      '    if (!rowMeta || nw <= 0 || nh <= 0 || nw > 8192 || nh > 4096 || (nw * nh) > 16000000 || nw !== Math.round(rowMeta.w) || nh !== Math.round(rowMeta.h)) {',
+      '      im.removeAttribute("src");',
+      '      return;',
+      '    }',
+      '    if (CELLS[idx] && CELLS[idx].r === ri) drawLens();',
+      '  };'
+    ].join('\n')
+  );
+
   playerHtml = playerHtml.replace(dataBlockRe, () => replacement);
   return playerHtml;
 }
@@ -152,7 +174,8 @@ function buildOutputs() {
     { label: 'trusted player path', pattern: /scores\/player\.html/ },
     { label: 'microphone iframe permission', pattern: /allow="microphone;\s*autoplay"/ },
     { label: '__deepGuqinRelayout hook', pattern: /window\.__deepGuqinRelayout/ },
-    { label: '__deepGuqinStopMic hook', pattern: /window\.__deepGuqinStopMic/ }
+    { label: '__deepGuqinStopMic hook', pattern: /window\.__deepGuqinStopMic/ },
+    { label: 'setNativeKeepScreenOn bridge', pattern: /setNativeKeepScreenOn/ }
   ]);
   const shellOffline = checkOfflineSafe(shellHtml);
   if (!shellOffline.ok) {

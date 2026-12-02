@@ -589,12 +589,35 @@ window.__consumeImportedScore = () => {
   return payload;
 };
 
+function setNativeKeepScreenOn(enabled) {
+  const flag = Boolean(enabled);
+  try {
+    if (window.__deepGuqinNative && typeof window.__deepGuqinNative.setKeepScreenOn === 'function') {
+      window.__deepGuqinNative.setKeepScreenOn(flag);
+    }
+  } catch (_) {
+    // ignore
+  }
+  try {
+    if (
+      window.webkit &&
+      window.webkit.messageHandlers &&
+      window.webkit.messageHandlers.deepGuqinKeepScreenOn
+    ) {
+      window.webkit.messageHandlers.deepGuqinKeepScreenOn.postMessage(flag);
+    }
+  } catch (_) {
+    // ignore
+  }
+}
+
 function openScore(score) {
   detachImmObserver();
   playerTitle.textContent = score.title;
   libraryView.classList.add('hidden');
   playerView.classList.add('active');
   playerOpen = true;
+  setNativeKeepScreenOn(true);
 
   if (!window.history.state || window.history.state.view !== 'player') {
     window.history.pushState({ view: 'player', scoreId: score.id }, '');
@@ -621,6 +644,7 @@ function closePlayer(fromPopState = false) {
   detachImmObserver();
   pendingImportedScore = null;
   playerOpen = false;
+  setNativeKeepScreenOn(false);
   playerFrame.src = 'about:blank';
   playerView.classList.remove('active');
   libraryView.classList.remove('hidden');
@@ -695,11 +719,19 @@ function stopInnerMic() {
   }
 }
 
-// 切后台或息屏时自动释放麦克风，保护隐私并避免后台占用录音设备
+// 切后台或息屏时自动释放麦克风并关闭常亮，回到跟谱页前台时恢复常亮
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopInnerMic();
+  if (document.hidden) {
+    stopInnerMic();
+    setNativeKeepScreenOn(false);
+  } else if (playerOpen) {
+    setNativeKeepScreenOn(true);
+  }
 });
-window.addEventListener('pagehide', stopInnerMic);
+window.addEventListener('pagehide', () => {
+  stopInnerMic();
+  setNativeKeepScreenOn(false);
+});
 
 // 供 Android/iOS 原生层在切后台或横竖屏旋转时调用
 window.__deepGuqinStopMic = stopInnerMic;
