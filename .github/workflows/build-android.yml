@@ -171,7 +171,16 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
           ls -lh app/build/outputs/apk/release/
-
+          
+      - name: Upload Release APK artifact
+        if: env.RELEASE_SIGNED == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deepguqin-android-release-apk
+          path: app/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+          if-no-files-found: error 
+      
       - name: Clean temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
