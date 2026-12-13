@@ -117,6 +117,8 @@ jobs:
     name: Verify Release APK Build & Optional Signing (Manual)
     if: github.event_name == 'workflow_dispatch' && inputs.build_release == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -181,6 +183,38 @@ jobs:
           retention-days: 14
           if-no-files-found: error 
       
+      - name: Resolve release version from package.json
+        if: env.RELEASE_SIGNED == 'true'
+        id: release_version
+        run: |
+          VERSION=$(node -p "require('./app/package.json').version")
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=DeepGuqin v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: v$VERSION"
+
+      - name: Guard against duplicate release tag
+        if: env.RELEASE_SIGNED == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.release_version.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG 已存在。请先在 app/package.json 递增版本号后再发布。"
+            exit 1
+          fi
+          echo "Tag $TAG 未占用，可以继续发布。"
+
+      - name: Create GitHub Release with signed APK
+        if: env.RELEASE_SIGNED == 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.release_version.outputs.tag }}
+          name: ${{ steps.release_version.outputs.name }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: app/android/app/build/outputs/apk/release/app-release.apk
+
       - name: Clean temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
